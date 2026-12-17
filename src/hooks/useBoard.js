@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { loadProjects, saveProjects } from '../lib/storage.js';
+import { loadMembers, loadProjects, saveProjects } from '../lib/storage.js';
+import { normalizeMembers } from '../lib/members.js';
 import { createDepartment } from '../lib/departments.js';
 import {
   assignmentsOf,
@@ -38,10 +39,12 @@ function reorderActive(list, fromIndex, toIndex) {
 
 export function useBoard() {
   const [projects, setProjects] = useState(loadProjects);
+  // 担当者別ガントに出す人。自由入力の担当者欄とは別に、明示的に登録する
+  const [members, setMembers] = useState(loadMembers);
 
   useEffect(() => {
-    saveProjects(projects);
-  }, [projects]);
+    saveProjects(projects, members);
+  }, [projects, members]);
 
   const activeProjects = useMemo(() => projects.filter((p) => !p.completedAt), [projects]);
   const completedProjects = useMemo(
@@ -263,10 +266,40 @@ export function useBoard() {
     [updateProject]
   );
 
+  /* ---------- 担当者（メンバー） ---------- */
+
+  const addMember = useCallback((name) => {
+    const trimmed = (name || '').trim();
+    if (!trimmed) return;
+    setMembers((prev) => normalizeMembers([...prev, trimmed]));
+  }, []);
+
+  const removeMember = useCallback((name) => {
+    setMembers((prev) => prev.filter((m) => m !== name));
+  }, []);
+
+  const moveMember = useCallback((name, step) => {
+    setMembers((prev) => {
+      const index = prev.indexOf(name);
+      const target = index + step;
+      if (index < 0 || target < 0 || target >= prev.length) return prev;
+      const next = prev.slice();
+      next.splice(target, 0, next.splice(index, 1)[0]);
+      return next;
+    });
+  }, []);
+
+  const replaceMembers = useCallback((list) => setMembers(normalizeMembers(list)), []);
+
   return {
     projects,
     activeProjects,
     completedProjects,
+    members,
+    addMember,
+    removeMember,
+    moveMember,
+    replaceMembers,
     addProject,
     updateProject,
     removeProject,

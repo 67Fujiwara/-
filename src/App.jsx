@@ -17,12 +17,18 @@ import DeptFilterMenu from './components/DeptFilterMenu.jsx';
 import DataTransfer from './components/DataTransfer.jsx';
 import BackupBar from './components/BackupBar.jsx';
 import DueAlert from './components/DueAlert.jsx';
+import MemberGantt from './components/MemberGantt.jsx';
 
 export default function App() {
   const {
     projects,
     activeProjects,
     completedProjects,
+    members,
+    addMember,
+    removeMember,
+    moveMember,
+    replaceMembers,
     addProject,
     updateProject,
     removeProject,
@@ -191,8 +197,10 @@ export default function App() {
         <div className="topbar__actions">
           <DataTransfer
             projects={projects}
-            onImport={(next) => {
-              replaceProjects(next);
+            members={members}
+            onImport={({ projects: nextProjects, members: nextMembers }) => {
+              replaceProjects(nextProjects);
+              replaceMembers(nextMembers);
               setSelectedId(null);
               setPage('active');
             }}
@@ -212,11 +220,18 @@ export default function App() {
             >
             完了 <span className="tab__count">{completedProjects.length}</span>
             </button>
+            <button
+              type="button"
+              className={`tab ${page === 'members' ? 'is-active' : ''}`}
+              onClick={() => setPage('members')}
+            >
+              担当者別 <span className="tab__count">{members.length}</span>
+            </button>
           </nav>
         </div>
       </header>
 
-      <BackupBar projects={projects} />
+      <BackupBar projects={projects} members={members} />
 
       {page === 'active' && (
         <div className="toolbar">
@@ -274,7 +289,22 @@ export default function App() {
       )}
 
       <main className="main">
-        {page === 'active' ? (
+        {page === 'members' ? (
+          <MemberGantt
+            projects={activeProjects}
+            members={members}
+            zoom={zoom}
+            onZoom={setZoom}
+            onAddMember={addMember}
+            onRemoveMember={removeMember}
+            onMoveMember={moveMember}
+            onSelectProject={(id) => {
+              setPage('active');
+              setSelectedId(id);
+              setNewProjectId(null);
+            }}
+          />
+        ) : page === 'active' ? (
           <GanttChart
             projects={activeProjects}
             zoom={zoom}

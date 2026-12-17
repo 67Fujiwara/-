@@ -1,5 +1,6 @@
 import { DEFAULT_DEPARTMENTS, SCHEMA_VERSION, STORAGE_KEY } from '../constants.js';
 import { normalizeDepartments } from './departments.js';
+import { normalizeMembers } from './members.js';
 import { normalizeProject } from './project.js';
 import { sampleProjects } from './sampleData.js';
 
@@ -53,10 +54,26 @@ export function loadProjects() {
   }
 }
 
+/** 保存データから担当者（メンバー）の一覧を読み込む */
+export function loadMembers() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    return normalizeMembers(JSON.parse(raw)?.members);
+  } catch {
+    return [];
+  }
+}
+
 /** 書き出し用の JSON 文字列（人が見ても分かるように整形する） */
-export function toExportJson(projects) {
+export function toExportJson(projects, members = []) {
   return JSON.stringify(
-    { version: SCHEMA_VERSION, exportedAt: new Date().toISOString(), projects },
+    {
+      version: SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      members: normalizeMembers(members),
+      projects,
+    },
     null,
     2
   );
@@ -74,12 +91,19 @@ export function parseImportedJson(text) {
     throw new Error('プロジェクトの一覧が見つかりません。このアプリで書き出したファイルを選んでください。');
   }
   const shared = parsed?.departments ? normalizeDepartments(parsed.departments) : DEFAULT_DEPARTMENTS;
-  return list.map((p) => normalizeProject(p, shared));
+  return {
+    projects: list.map((p) => normalizeProject(p, shared)),
+    // メンバーが無い古いファイルも読めるようにする
+    members: normalizeMembers(parsed?.members),
+  };
 }
 
-export function saveProjects(projects) {
+export function saveProjects(projects, members = []) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: SCHEMA_VERSION, projects }));
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ version: SCHEMA_VERSION, members: normalizeMembers(members), projects })
+    );
     return true;
   } catch (err) {
     console.warn('保存に失敗しました。', err);

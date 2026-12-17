@@ -36,7 +36,7 @@ function readLast() {
  *   'ready'            … 使える状態（lastAt に最後に書けた日時が入る）
  *   'saving' / 'error'
  */
-export function useAutoBackup(projects) {
+export function useAutoBackup(projects, members = []) {
   const [status, setStatus] = useState(() => (isBackupSupported() ? 'off' : 'unsupported'));
   const [dirName, setDirName] = useState('');
   const [lastAt, setLastAt] = useState(readLast);
@@ -46,6 +46,8 @@ export function useAutoBackup(projects) {
   const handleRef = useRef(null);
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
+  const membersRef = useRef(members);
+  membersRef.current = members;
   // サンプル表示中に本物のバックアップを上書きしないよう、
   // 保存データが無い状態で起動した場合は、何か編集されるまで書き出さない
   const allowWriteRef = useRef(hadStoredDataAtStartup());
@@ -64,7 +66,7 @@ export function useAutoBackup(projects) {
         setStatus('missing');
         return false;
       }
-      const text = toExportJson(projectsRef.current);
+      const text = toExportJson(projectsRef.current, membersRef.current);
       await writeBackup(handle, backupFileName(todayISO()), text);
       const stamp = new Date().toISOString();
       try {
@@ -161,7 +163,10 @@ export function useAutoBackup(projects) {
    * その場合でもバックアップを手元に残せるようにしておく。
    */
   const downloadNow = useCallback(() => {
-    downloadTextFile(toExportJson(projectsRef.current), backupFileName(todayISO()));
+    downloadTextFile(
+      toExportJson(projectsRef.current, membersRef.current),
+      backupFileName(todayISO())
+    );
     const stamp = new Date().toISOString();
     try {
       localStorage.setItem(LAST_KEY, stamp);

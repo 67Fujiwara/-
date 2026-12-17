@@ -7,7 +7,7 @@ import { downloadTextFile } from '../lib/download.js';
  * データの書き出し／読み込み。
  * 共有フォルダ（ダイレクトクラウドなど）に JSON を置いて受け渡しする運用のためのボタン。
  */
-export default function DataTransfer({ projects, onImport }) {
+export default function DataTransfer({ projects, members = [], onImport }) {
   const fileRef = useRef(null);
   const [message, setMessage] = useState(null);
 
@@ -20,7 +20,7 @@ export default function DataTransfer({ projects, onImport }) {
   const fileName = () => `project-board_${todayISO()}.json`;
 
   const handleExport = async () => {
-    const text = toExportJson(projects);
+    const text = toExportJson(projects, members);
 
     // 対応ブラウザ（Chrome / Edge）では保存先を選べる。
     // 共有フォルダの同じファイルに上書きしたい運用で便利。
@@ -56,13 +56,13 @@ export default function DataTransfer({ projects, onImport }) {
       const imported = parseImportedJson(await file.text());
       const ok = window.confirm(
         `「${file.name}」を読み込みます。\n\n` +
-          `　読み込むデータ: ${imported.length} 件\n` +
+          `　読み込むデータ: ${imported.projects.length} 件\n` +
           `　今のデータ: ${projects.length} 件（置き換わります）\n\n` +
           '今のデータが必要な場合は、先に「書き出し」で保存してください。'
       );
       if (!ok) return;
       onImport(imported);
-      notify(`${imported.length} 件を読み込みました`);
+      notify(`${imported.projects.length} 件を読み込みました`);
     } catch (err) {
       notify(err instanceof SyntaxError ? 'JSON として読み取れませんでした' : err.message, true);
     }

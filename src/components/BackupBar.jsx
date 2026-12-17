@@ -21,7 +21,7 @@ function daysSince(iso) {
  * 自動バックアップの状態表示と設定。
  * データはブラウザの中にしか無いので、共有フォルダなどに JSON を残しておくための機能。
  */
-export default function BackupBar({ projects }) {
+export default function BackupBar({ projects, members }) {
   const {
     status,
     dirName,
@@ -34,7 +34,7 @@ export default function BackupBar({ projects }) {
     backupNow,
     downloadNow,
     diagnose,
-  } = useAutoBackup(projects);
+  } = useAutoBackup(projects, members);
   const [report, setReport] = useState(null);
 
   const runDiagnose = async () => {
