@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LANE_GAP, LANE_HEIGHT, ZOOM_LEVELS } from '../constants.js';
 import { formatJP } from '../lib/date.js';
 import { buildTimeline } from '../lib/timeline.js';
@@ -24,6 +24,7 @@ export default function MemberGantt({
   onMoveMember,
 }) {
   const [input, setInput] = useState('');
+  const [focusToday, setFocusToday] = useState(0);
   const scrollRef = useRef(null);
 
   const timeline = useMemo(() => buildTimeline(projects, zoom), [projects, zoom]);
@@ -32,6 +33,15 @@ export default function MemberGantt({
     () => members.map((name) => ({ name, rows: assignmentsOfMember(projects, name) })),
     [projects, members]
   );
+
+  // 開いたときは今日が左端に来るようにする。過去の予定から始まると、
+  // いま誰が何をしているのかを見るのに毎回スクロールが要るため。
+  const hasRows = members.length > 0;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollLeft = Math.max(0, timeline.todayX - timeline.dayWidth);
+  }, [hasRows, zoom, timeline.todayX, timeline.dayWidth, focusToday]);
 
   const submit = (event) => {
     event.preventDefault();
@@ -61,6 +71,13 @@ export default function MemberGantt({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => setFocusToday((n) => n + 1)}
+          >
+            今日へ
+          </button>
         </div>
 
         <form className="toolbar__group memberadd" onSubmit={submit}>
