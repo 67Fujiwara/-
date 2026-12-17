@@ -298,11 +298,6 @@ export default function App() {
             onAddMember={addMember}
             onRemoveMember={removeMember}
             onMoveMember={moveMember}
-            onSelectProject={(id) => {
-              setPage('active');
-              setSelectedId(id);
-              setNewProjectId(null);
-            }}
           />
         ) : page === 'active' ? (
           <GanttChart

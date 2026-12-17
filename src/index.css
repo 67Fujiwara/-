@@ -2501,10 +2501,11 @@ button.linkchip {
 }
 
 /* 担当者別のバーは、どのプロジェクトかが分かるよう名前を入れる */
+/* 担当者別は表示専用。押せそうに見せない */
 .bar--member {
   border: 1px solid color-mix(in srgb, var(--dept-color) 45%, white);
   border-left: 3px solid var(--dept-color);
-  cursor: pointer;
+  cursor: default;
   text-align: left;
   padding: 0;
 }

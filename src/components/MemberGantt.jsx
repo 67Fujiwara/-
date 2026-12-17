@@ -22,7 +22,6 @@ export default function MemberGantt({
   onAddMember,
   onRemoveMember,
   onMoveMember,
-  onSelectProject,
 }) {
   const [input, setInput] = useState('');
   const scrollRef = useRef(null);
@@ -84,7 +83,9 @@ export default function MemberGantt({
         </form>
 
         <div className="toolbar__group toolbar__group--right">
-          <span className="muted">登録 {members.length} 人</span>
+          <span className="muted">
+            表示のみ（予定の入力は「進行中」タブから）　登録 {members.length} 人
+          </span>
         </div>
       </div>
 
@@ -120,7 +121,7 @@ export default function MemberGantt({
               <div className="gantt__head">
                 <div className="gantt__head-left">
                   <span>担当者</span>
-                  <span className="gantt__hint">1行 = 1人</span>
+                  <span className="gantt__hint">1行 = 1人・表示のみ</span>
                 </div>
                 <div className="gantt__head-track" style={{ width: timeline.width }}>
                   <div className="scale scale--months">
@@ -210,8 +211,7 @@ export default function MemberGantt({
                                 );
                                 if (!bar) return null;
                                 return (
-                                  <button
-                                    type="button"
+                                  <div
                                     className="bar bar--member"
                                     key={row.key}
                                     style={{
@@ -223,7 +223,6 @@ export default function MemberGantt({
                                     title={`${row.project.name}\n${row.dept.label}\n${formatJP(
                                       row.assignment.start
                                     )} 〜 ${formatJP(row.assignment.end)}\n進捗 ${row.progress}%`}
-                                    onClick={() => onSelectProject(row.project.id)}
                                   >
                                     <span
                                       className="bar__fill"
@@ -233,7 +232,7 @@ export default function MemberGantt({
                                       {row.project.name}
                                       <span className="bar__dept">{row.dept.label}</span>
                                     </span>
-                                  </button>
+                                  </div>
                                 );
                               })}
                             </div>
