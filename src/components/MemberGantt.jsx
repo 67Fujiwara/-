@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LANE_GAP, LANE_HEIGHT, ZOOM_LEVELS } from '../constants.js';
 import { formatJP } from '../lib/date.js';
+import { todosOfDept } from '../lib/project.js';
 import { buildTimeline } from '../lib/timeline.js';
 import { assignmentsOfMember, ownerCandidates, packMemberRows } from '../lib/members.js';
+import TodoHoverCard from './TodoHoverCard.jsx';
 
 const LEFT_WIDTH = 200;
 const ROW_PADDING = 26;
@@ -25,7 +27,15 @@ export default function MemberGantt({
 }) {
   const [input, setInput] = useState('');
   const [focusToday, setFocusToday] = useState(0);
+  // バーに乗せたときに出す、その工程の TODO
+  const [hover, setHover] = useState(null);
   const scrollRef = useRef(null);
+
+  const showTodos = (row, event) => {
+    const todos = todosOfDept(row.project, row.dept.id);
+    if (todos.length === 0) return;
+    setHover({ project: row.project, dept: row.dept, todos, x: event.clientX, y: event.clientY });
+  };
 
   const timeline = useMemo(() => buildTimeline(projects, zoom), [projects, zoom]);
   const candidates = useMemo(() => ownerCandidates(projects), [projects]);
@@ -133,7 +143,7 @@ export default function MemberGantt({
           className={`gantt gantt--${zoom}`}
           style={{ '--left-w': `${LEFT_WIDTH}px`, '--day-w': `${timeline.dayWidth}px` }}
         >
-          <div className="gantt__scroll" ref={scrollRef}>
+          <div className="gantt__scroll" ref={scrollRef} onScroll={() => setHover(null)}>
             <div className="gantt__inner" style={{ width: LEFT_WIDTH + timeline.width }}>
               <div className="gantt__head">
                 <div className="gantt__head-left">
@@ -229,7 +239,11 @@ export default function MemberGantt({
                                 if (!bar) return null;
                                 return (
                                   <div
-                                    className="bar bar--member"
+                                    className={`bar bar--member ${
+                                      todosOfDept(row.project, row.dept.id).length > 0
+                                        ? 'has-todo'
+                                        : ''
+                                    }`}
                                     key={row.key}
                                     style={{
                                       left: bar.left,
@@ -240,6 +254,9 @@ export default function MemberGantt({
                                     title={`${row.project.name}\n${row.dept.label}\n${formatJP(
                                       row.assignment.start
                                     )} 〜 ${formatJP(row.assignment.end)}\n進捗 ${row.progress}%`}
+                                    onMouseEnter={(e) => showTodos(row, e)}
+                                    onMouseMove={(e) => showTodos(row, e)}
+                                    onMouseLeave={() => setHover(null)}
                                   >
                                     <span
                                       className="bar__fill"
@@ -270,6 +287,16 @@ export default function MemberGantt({
               </div>
             </div>
           </div>
+
+          {hover && (
+            <TodoHoverCard
+              project={hover.project}
+              dept={hover.dept}
+              todos={hover.todos}
+              x={hover.x}
+              y={hover.y}
+            />
+          )}
         </div>
       )}
     </div>
