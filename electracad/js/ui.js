@@ -1428,6 +1428,7 @@ const MENUS = {
     { sep: true },
     { label: "設計ルールチェック (DRC)", key: "", fn: () => UI.runDRC() },
     { label: "部品表 (BOM)", key: "", fn: () => UI.showBOM() },
+    { label: "設計進捗 (Claude Duet 連携)…", key: "", fn: () => UI.openProgress() },
     { label: "配線番号の自動付与", key: "", fn: () => { commit(); autoNumberWires(); UI.refresh(false); UI.setMsg("配線番号を付与しました (図番×100+連番・機器を跨ぐと区間が変わります。手動線番は保護)"); } },
     { label: "線番の編集…", key: "", fn: () => UI.editWireNumbers() },
     { label: "線番・電線仕様の自動ルール…", key: "", fn: () => UI.openAutoRules() },

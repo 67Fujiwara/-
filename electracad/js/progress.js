@@ -88,7 +88,7 @@ function buildProgressReport() {
     project: App.project.name, dwgNo: meta.dwgNo || "", rev: meta.rev || "0",
     at: new Date().toISOString(), pages: pages.length, drawingPages: drawing.length, devices: nDev, wires: nWire,
     bomLines: rows.length, steps, done, total: steps.length, percent: Math.round(done / steps.length * 100),
-    myTasks, drcErrors: errs.slice(0, 10).map(i => `${i.page ? "p" + i.page + " " : ""}${i.rule}: ${i.msg}`),
+    myTasks, drcErrors: errs.slice(0, 10).map(i => `${i.page ? "p" + i.page + " " : ""}${i.rule ? i.rule + ": " : ""}${i.msg}`),
   };
 }
 

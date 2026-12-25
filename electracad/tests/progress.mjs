@@ -38,7 +38,7 @@ const R = await p.evaluate(async () => {
   const r0 = buildProgressReport();
   const st = key => r0.steps.find(s => s.key === key);
   out.report = { total: r0.total, parts: st("parts").left, terms: st("terminals").left, sign: st("sign").left, release: st("release").ok,
-    circuitOk: st("circuit").ok, hasErr: r0.drcErrors.length > 0, percent: r0.percent, tasks: r0.myTasks.join("|") };
+    circuitOk: st("circuit").ok, hasErr: r0.drcErrors.length > 0, noUndef: r0.drcErrors.every(t => !/undefined/.test(t)), percent: r0.percent, tasks: r0.myTasks.join("|") };
   // 直すと進む: 型式を入れる・端子台へ紐づける・署名・タグ重複を直す
   k.typeRef = "MY-2N"; k2.tag = "-K2"; const x1 = stripAdd({}); termLink(t, x1.id, "1", 1); meta.designer = "設計"; meta.checker = "検図"; App.labelRev++;
   const r1 = buildProgressReport();
@@ -102,7 +102,7 @@ const S = await p.evaluate(async () => {
 
 const checks = {
   noPageErrors: errs.length === 0,
-  report: R.report.total === 7 && R.report.parts === 1 && R.report.terms === 1 && R.report.sign === 2 && R.report.release === false && !R.report.circuitOk && R.report.hasErr &&
+  report: R.report.total === 7 && R.report.parts === 1 && R.report.terms === 1 && R.report.sign === 2 && R.report.release === false && !R.report.circuitOk && R.report.hasErr && R.report.noUndef &&
     /型式なし/.test(R.report.tasks) && /端子 1 点/.test(R.report.tasks) && /検図エラー/.test(R.report.tasks) && /検図者を決めて/.test(R.report.tasks) &&
     R.report.defaultTyp.typ && R.report.defaultTyp.parts === 0 &&
     R.report.after.parts === 0 && R.report.after.terms === 0 && R.report.after.sign && R.report.after.circuitOk && R.report.after.more,
