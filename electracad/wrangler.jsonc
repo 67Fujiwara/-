@@ -1,10 +1,23 @@
-// Cloudflare Workers で静的ファイルとして配信する設定 (ビルド不要)。
+// Cloudflare Workers の設定 (ビルド不要)。
 // Cloudflare の「Workers & Pages」が main への push ごとに `npx wrangler deploy` を実行する。
+// ・アプリ本体 (HTML/JS/CSS) は assets として配信
+// ・/api/* と /share/* だけ worker.js が受ける (クラウド保存・共有リンク)
+// ・D1 (SQLite) と R2 (ファイル) を束ねる。名前は Cloudflare 側で作ったものに合わせる
 {
   "name": "claude-auto-cad-web-eplan-5egjjk",
+  "main": "worker.js",
   "compatibility_date": "2026-01-01",
   "assets": {
     "directory": ".",
-    "not_found_handling": "404-page"
-  }
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/api/*", "/share/*"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "db_d1", "database_id": "859a206e-c00e-4946-92b3-11311a7806eb" }
+  ],
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "electracad-files" }
+  ],
+  "observability": { "enabled": true }
 }

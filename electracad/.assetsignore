@@ -1,0 +1,9 @@
+# 静的配信しないもの (Worker のコード・設定・テスト)
+worker.js
+wrangler.jsonc
+.assetsignore
+.gitignore
+.wrangler
+tests
+.github
+node_modules

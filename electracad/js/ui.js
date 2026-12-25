@@ -1355,6 +1355,10 @@ const MENUS = {
     { label: "作業中の図面…", key: "", fn: () => UI.openWip() },
     { label: "開く (JSON)…", key: "", fn: () => UI.openFile() },
     { sep: true },
+    { label: "クラウドから開く…", key: "", fn: () => UI.cloudOpen() },
+    { label: "クラウドに保存", key: "", fn: () => UI.cloudSave() },
+    { label: "別の案件としてクラウドに保存", key: "", fn: () => UI.cloudSave({ asNew: true }) },
+    { sep: true },
     { label: "上書き保存", key: "Ctrl+S", fn: () => UI.saveOver() },
     { label: "名前を付けて保存…", key: "Ctrl+Shift+S", fn: () => UI.saveAs() },
     { label: "エクスポート (JSON)", key: "", fn: () => { syncProjectSymbols(); downloadFile(App.project.name + ".ecad.json", JSON.stringify(App.project, null, 1)); } },
@@ -3204,6 +3208,8 @@ UI.saveOver = async () => {
   saveLocal(); // ブラウザ保存は常に更新 (次回起動時の復元用)
   // 設計進捗を Slack (→ Claude Duet) へ (設定「上書き保存のたびに投稿」が ON のときだけ。結果は待たない)
   if (typeof progressOnSave === "function") progressOnSave();
+  // クラウドから開いた / クラウドに保存した図面は、上書き保存もクラウドへ (ファイルの保存先は使わない)
+  if (typeof Cloud !== "undefined" && Cloud.ok && App.project.cloudId) { await UI.cloudSave(); return; }
   // 前回の保存先が残っていれば、ユーザー操作の流れで書き込み権限を再取得する
   if (!App.fileHandle && App.pendingHandle) {
     try {
@@ -3625,6 +3631,7 @@ async function boot() {
   document.getElementById("btnRelease").addEventListener("click", () => UI.finishDesign());
   document.getElementById("btnRelView").addEventListener("click", () => UI.openReleasePage());
   UI.updateReleaseBadge();
+  if (typeof cloudDetect === "function") cloudDetect();   // https (Workers) から開いていればクラウド保存が使える
   document.getElementById("btnZoomIn").addEventListener("click", () => UI.zoomCenter(1.25));
   document.getElementById("btnZoomOut").addEventListener("click", () => UI.zoomCenter(0.8));
   document.getElementById("btnZoomFit").addEventListener("click", zoomFit);

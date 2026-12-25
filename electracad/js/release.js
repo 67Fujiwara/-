@@ -239,6 +239,12 @@ UI.runRelease = async (opt) => {
   if (opt.dxf || pdfKinds.length) applySheet(curPage());   // 図枠を画面用 (JIS) に戻す
 
   const files = out.map(f => f.name);
+  // クラウドが使えれば出図物を R2 へも置く (閲覧専用リンクの元。失敗しても出図は続ける)
+  let cloudRel = null;
+  if (typeof cloudOnRelease === "function" && typeof Cloud !== "undefined" && Cloud.ok) {
+    try { cloudRel = await cloudOnRelease(out, { id, rev: opt.rev || "0", seq: opt.seq || 1, note: opt.note || "", pages: pages.length, drcErr: opt.errs, drcWarn: opt.warns }); }
+    catch (e) { UI.setMsg("クラウドへの出図物の保存に失敗しました: " + (e && e.message ? e.message : e)); }
+  }
   const where = await saveReleaseFiles(out, folder, opt.pack || (FS_DIR_API ? "dir" : "zip"));
 
   // 履歴に記録 (図面本体の保存は時間がかかるので最後に行う)
@@ -251,6 +257,7 @@ UI.runRelease = async (opt) => {
     dwgNos: pages.map(p => pageDwgNo(p)),
     pageNames: pages.map(p => p.name),
     files, folder: where.name || "",
+    cloudId: App.project.cloudId || "", cloudRelease: cloudRel ? cloudRel.id : "",
   };
   const list = relList();
   list.unshift(entry);

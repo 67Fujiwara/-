@@ -173,6 +173,12 @@ UI.openProgress = () => {
     </div>
     <div class="prop-row"><label class="chk"><input type="checkbox" id="pgOnSave"${s.onSave ? " checked" : ""}/><span>上書き保存のたびに投稿 (にぎやかになるので通常は OFF)</span></label></div>
     <div class="prop-note">Duet 側: 「新しいチャンネル」を作り、Slack コネクタで上のチャンネルを読ませ、下の指示文を貼ります。Duet が毎朝のブリーフィングに進捗を入れ、停滞を催促し、設計完了したら購買・製作・客先提出のタスクを起こします。</div>
+    ${(typeof Cloud !== "undefined" && Cloud.ok) ? `<div class="prop-sect">進捗の公開リンク (クラウド)</div>
+    <div class="prop-note" style="margin-top:0">クラウドに保存するたびに進捗も保存されます。閲覧専用リンクを発行すると、サインイン無しで最新の進捗 (JSON / Markdown) を読めます — Duet の指示文に「このリンクを毎朝読む」と足せば Slack を介さずに済みます。</div>
+    <div class="prop-row" style="display:flex;gap:8px;align-items:center">
+      <button class="btn-solid" id="pgShare"${App.project.cloudId ? "" : " disabled"}>閲覧専用リンクを発行</button>
+      <input id="pgShareUrl" class="mono" readonly placeholder="${App.project.cloudId ? "発行するとここに URL が出ます" : "先に「ファイル › クラウドに保存」をしてください"}" style="flex:1"/>
+    </div>` : ""}
   </div>`);
   const foot = h(`<div style="display:flex;gap:8px;width:100%;flex-wrap:wrap">
     <button class="btn-solid" id="pgCopyMd">レポートをコピー (Markdown)</button>
@@ -197,6 +203,15 @@ UI.openProgress = () => {
   foot.querySelector("#pgCopyMd").addEventListener("click", () => copy(progressMarkdown(r), "進捗レポート"));
   foot.querySelector("#pgJson").addEventListener("click", () => downloadFile(`${App.project.name}_進捗.json`, JSON.stringify(r, null, 1)));
   foot.querySelector("#pgDuet").addEventListener("click", () => copy(progressDuetPrompt(save().channel), "Duet の指示文"));
+  const shareBtn = body.querySelector("#pgShare");
+  if (shareBtn) shareBtn.addEventListener("click", async () => {
+    try {
+      await cloudSave();                                   // 最新の進捗を載せてから発行
+      const sh = await cloudShare("progress", App.project.cloudId, 365);
+      body.querySelector("#pgShareUrl").value = sh.url;
+      await copy(sh.url, "進捗の公開リンク");
+    } catch (e) { alert("リンクを発行できませんでした: " + e.message); }
+  });
   foot.querySelector("#pgClose").addEventListener("click", m.close);
   foot.querySelector("#pgPost").addEventListener("click", async () => {
     const ns = save();
