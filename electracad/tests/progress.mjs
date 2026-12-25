@@ -82,7 +82,10 @@ const R = await p.evaluate(async () => {
   document.querySelector("#pgClose").click();
   // ── duet ──
   const dp = progressDuetPrompt("");
-  out.duet = ["回路図", "I/O 割付", "部品選定", "端子台", "検図", "署名", "設計完了", "ブリーフィング", "催促", "購買へ部品表", "製作", "客先へ図面を提出", "#電気設計-進捗"].every(w => dp.includes(w));
+  out.duet = ["回路図", "I/O 割付", "部品選定", "端子台", "検図", "署名", "設計完了", "ブリーフィング", "催促", "購買へ部品表", "製作", "客先へ図面を提出", "#電気設計-進捗"].every(w => dp.includes(w)) && dp.includes("Slack の");
+  // 閲覧専用リンクがあるときは、Slack ではなくそのリンクを毎朝読む指示になる
+  const dl = progressDuetPrompt("#denki", "https://x.example/share/abc");
+  out.duetLink = dl.includes("https://x.example/share/abc?format=md") && dl.includes("毎朝") && !dl.includes("Slack の") && !dl.includes("#denki") && dl.includes("購買へ部品表");
   out.menu = JSON.stringify(Object.values(UI.menus || {})).includes("設計進捗") || !!document.querySelector("#menubar");
   return out;
 });
@@ -111,6 +114,7 @@ const checks = {
   release: R.release.off === false && R.release.offSent === 0 && R.release.on === true && R.release.onSent === 1 && R.release.text,
   dialog: R.dialog.rows === 7 && R.dialog.hook === "https://hooks.slack.com/services/T/B/z" && R.dialog.chan === "#denki" && R.dialog.onSave && R.dialog.posted && R.dialog.prompt,
   duet: R.duet === true,
+  duetLink: R.duetLink === true,
   save: S.onSent === 1 && S.offSent === 0,
 };
 const bad = Object.entries(checks).filter(([, v]) => !v);

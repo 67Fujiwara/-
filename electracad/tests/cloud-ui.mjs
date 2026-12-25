@@ -114,9 +114,23 @@ const R = await p.evaluate(async () => {
   out.share.savedFirst = calls.filter(c => c.m === "PUT").length === putsBefore + 1 && calls.slice(0, iPost).some(c => c.m === "PUT" && /\/api\/projects\/other$/.test(c.u)) && iPut >= 0;
   out.share.req = store.shares[0] && store.shares[0].kind === "progress" && store.shares[0].ref === "other";
   document.querySelector("#pgClose").click();
+  // 開き直すと発行済みのリンクが出ていて、Duet の指示文はそのリンクを読む指示になる
+  let clip = "";
+  navigator.clipboard.writeText = async t => { clip = t; };
+  UI.openProgress(); await new Promise(r => setTimeout(r, 100));
+  out.share.prefilled = document.querySelector("#pgShareUrl").value === out.share.url;
+  document.querySelector("#pgDuet").click(); await new Promise(r => setTimeout(r, 50));
+  out.share.duetHasUrl = clip.includes(out.share.url + "?format=md") && !clip.includes("Slack の");
+  document.querySelector("#pgClose").click();
+  // まだクラウドに置いていない図面でも発行できる (先に保存して案件 id が付く)
   delete App.project.cloudId;
   UI.openProgress(); await new Promise(r => setTimeout(r, 100));
-  out.share.disabledWithoutId = document.querySelector("#pgShare").disabled;
+  out.share.enabledWithoutId = !document.querySelector("#pgShare").disabled;
+  out.share.emptyWithoutId = document.querySelector("#pgShareUrl").value === "";
+  document.querySelector("#pgShare").click(); await new Promise(r => setTimeout(r, 300));
+  const issuedId = App.project.cloudId;
+  out.share.newId = !!issuedId && issuedId !== "other" && !!store.projects[issuedId];
+  out.share.newRef = store.shares.length === 2 && store.shares[1].ref === issuedId;
   document.querySelector("#pgClose").click();
   // ── menu ──
   const labels = JSON.stringify(UI.menus ? Object.values(UI.menus) : []);
@@ -133,7 +147,7 @@ const checks = {
   open: R.open.rows === 4 && R.open.marked && R.open.name === "別の案件" && R.open.cloudId === "other" && R.open.hasKZ && R.open.closed && R.open.deleted,
   release: R.release.id === "rel_x1" && R.release.files === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.stored === "rel_x1/a_rev1_p1.pdf|rel_x1/a_rev1.ecad.json" &&
     R.release.rec === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.savedAfter,
-  share: R.share.btn && /\/share\/t{48}$/.test(R.share.url) && R.share.req && R.share.savedFirst && R.share.disabledWithoutId,
+  share: R.share.btn && /\/share\/t{48}$/.test(R.share.url) && R.share.req && R.share.savedFirst && R.share.prefilled && R.share.duetHasUrl && R.share.enabledWithoutId && R.share.emptyWithoutId && R.share.newId && R.share.newRef,
   menu: R.menu === true,
 };
 const bad = Object.entries(checks).filter(([, v]) => !v);

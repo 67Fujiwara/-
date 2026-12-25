@@ -323,4 +323,5 @@ electracad/
 - 必要なもの: D1 データベース `db_d1` (id は wrangler.jsonc)、R2 バケット `electracad-files`、Cloudflare Access (社内メールだけ通す)
 - 表は Worker が起動時に `CREATE TABLE IF NOT EXISTS` で作る (マイグレーション不要)
 - `/share/<token>` は閲覧専用リンク (進捗 JSON/Markdown・出図物)。Access のアプリケーションで `ホスト/share/*` を **Bypass** にすると、サインイン無しで読める (Claude Duet や購買・製作向け)
+- 設計進捗ダイアログの「閲覧専用リンクを発行」は、未保存の図面ならクラウドに保存してから発行する。発行済みリンクはこのブラウザが案件ごとに覚え、「Duet の指示文をコピー」はそのリンクを毎朝 8:30 に読む指示になる (Slack を介さない)。リンクが無いときは従来どおり Slack のチャンネルを読む指示
 - ローカル確認: `WRANGLER=<wranglerのパス> node tests/cloud-api.mjs` (wrangler dev のエミュレーションで D1/R2 を使う)

@@ -107,12 +107,28 @@ function progressMarkdown(r) {
   return lines.join("\n");
 }
 
-/** Claude Duet のチャンネルに貼る指示文。Slack のチャンネルを読んで、進捗の
-    ブリーフィング・催促・設計完了後のタスク起こしをさせる */
-function progressDuetPrompt(channel) {
+/** 発行した進捗の閲覧専用リンクを案件 (cloudId) ごとに覚えておく (このブラウザだけ)。
+    Duet の指示文に埋め、ダイアログを開き直したときにも出す */
+const PROG_SHARE_KEY = "ecad.progressShares";
+function progressShareUrls() {
+  try { return JSON.parse(localStorage.getItem(PROG_SHARE_KEY) || "{}") || {}; } catch (e) { return {}; }
+}
+function progressRememberShare(cloudId, url) {
+  if (!cloudId || !url) return;
+  const all = progressShareUrls(); all[cloudId] = url;
+  try { localStorage.setItem(PROG_SHARE_KEY, JSON.stringify(all)); } catch (e) { /* 容量超過は無視 */ }
+}
+
+/** Claude Duet のチャンネルに貼る指示文。進捗のブリーフィング・催促・設計完了後の
+    タスク起こしをさせる。閲覧専用リンク (shareUrl) があればそれを毎朝読む指示にし、
+    無ければ Slack のチャンネルを読む指示にする */
+function progressDuetPrompt(channel, shareUrl) {
   const ch = channel || "#電気設計-進捗";
+  const source = shareUrl
+    ? `毎朝 8:30 に ${shareUrl}?format=md を読んでください (サインイン不要の閲覧専用リンク。設計 CAD (ElectraCAD) がクラウドに保存するたびに最新の「電気設計 進捗」に更新されます。JSON が欲しければ ?format=md を外す)。`
+    : `Slack の ${ch} に、設計 CAD (ElectraCAD) が「電気設計 進捗」というレポートを投稿します。`;
   return `あなたは電気設計 (制御盤の電気図面) の進捗を見守るアシスタントです。
-Slack の ${ch} に、設計 CAD (ElectraCAD) が「電気設計 進捗」というレポートを投稿します。
+${source}
 レポートは案件ごとに、次の 7 ステップの完了/残件を書いています:
 回路図 (検図エラー 0 で完了) / I/O 割付 / 部品選定 (型式) / 端子台 / 検図 (DRC) / 署名 / 設計完了 (出図)。
 「次にやること」はその時点で私がやるべき作業です。
@@ -174,10 +190,10 @@ UI.openProgress = () => {
     <div class="prop-row"><label class="chk"><input type="checkbox" id="pgOnSave"${s.onSave ? " checked" : ""}/><span>上書き保存のたびに投稿 (にぎやかになるので通常は OFF)</span></label></div>
     <div class="prop-note">Duet 側: 「新しいチャンネル」を作り、Slack コネクタで上のチャンネルを読ませ、下の指示文を貼ります。Duet が毎朝のブリーフィングに進捗を入れ、停滞を催促し、設計完了したら購買・製作・客先提出のタスクを起こします。</div>
     ${(typeof Cloud !== "undefined" && Cloud.ok) ? `<div class="prop-sect">進捗の公開リンク (クラウド)</div>
-    <div class="prop-note" style="margin-top:0">クラウドに保存するたびに進捗も保存されます。閲覧専用リンクを発行すると、サインイン無しで最新の進捗 (JSON / Markdown) を読めます — Duet の指示文に「このリンクを毎朝読む」と足せば Slack を介さずに済みます。</div>
+    <div class="prop-note" style="margin-top:0">クラウドに保存するたびに進捗も保存されます。閲覧専用リンクを発行すると、サインイン無しで最新の進捗 (JSON / Markdown) を読めます。発行済みなら「Duet の指示文をコピー」はこのリンクを毎朝読む指示になります (Slack を介さない)。</div>
     <div class="prop-row" style="display:flex;gap:8px;align-items:center">
-      <button class="btn-solid" id="pgShare"${App.project.cloudId ? "" : " disabled"}>閲覧専用リンクを発行</button>
-      <input id="pgShareUrl" class="mono" readonly placeholder="${App.project.cloudId ? "発行するとここに URL が出ます" : "先に「ファイル › クラウドに保存」をしてください"}" style="flex:1"/>
+      <button class="btn-solid" id="pgShare" title="${App.project.cloudId ? "最新の進捗を保存してから発行します" : "先にクラウドに保存してから発行します"}">閲覧専用リンクを発行</button>
+      <input id="pgShareUrl" class="mono" readonly value="${escAttr((App.project.cloudId && progressShareUrls()[App.project.cloudId]) || "")}" placeholder="発行するとここに URL が出ます (コピーされます)" style="flex:1"/>
     </div>` : ""}
   </div>`);
   const foot = h(`<div style="display:flex;gap:8px;width:100%;flex-wrap:wrap">
@@ -202,12 +218,14 @@ UI.openProgress = () => {
   };
   foot.querySelector("#pgCopyMd").addEventListener("click", () => copy(progressMarkdown(r), "進捗レポート"));
   foot.querySelector("#pgJson").addEventListener("click", () => downloadFile(`${App.project.name}_進捗.json`, JSON.stringify(r, null, 1)));
-  foot.querySelector("#pgDuet").addEventListener("click", () => copy(progressDuetPrompt(save().channel), "Duet の指示文"));
+  const shareUrlNow = () => { const el = body.querySelector("#pgShareUrl"); return el ? el.value.trim() : ""; };
+  foot.querySelector("#pgDuet").addEventListener("click", () => copy(progressDuetPrompt(save().channel, shareUrlNow()), "Duet の指示文"));
   const shareBtn = body.querySelector("#pgShare");
   if (shareBtn) shareBtn.addEventListener("click", async () => {
     try {
-      await cloudSave();                                   // 最新の進捗を載せてから発行
+      await cloudSave();                                   // 最新の進捗を載せてから発行 (未保存なら案件 id もここで付く)
       const sh = await cloudShare("progress", App.project.cloudId, 365);
+      progressRememberShare(App.project.cloudId, sh.url);
       body.querySelector("#pgShareUrl").value = sh.url;
       await copy(sh.url, "進捗の公開リンク");
     } catch (e) { alert("リンクを発行できませんでした: " + e.message); }
