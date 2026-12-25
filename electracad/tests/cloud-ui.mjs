@@ -4,8 +4,9 @@
               保存ボタンの ☁ バッジが出る
    ・save    : 「クラウドに保存」で案件 id (cloudId) が振られ、PUT /api/projects/<id> に図面と
               進捗 (json + md) が入る。2 回目は同じ id。「別の案件として」は新しい id
-   ・saveOver: cloudId がある図面の上書き保存はクラウドへ (ファイル保存のダイアログは出ない)。
-              cloudId が無ければ従来どおり
+   ・saveOver: クラウドが使えるとき、上書き保存はクラウドへ (ファイル保存のダイアログは出ない):
+              cloudId がある図面も、まだどこにも保存していない図面 (cloudId 無し・ファイル無し) も。
+              ファイルを開いた/保存した図面 (fileHandle あり) だけは従来どおりファイルへ
    ・open    : 「クラウドから開く」の一覧から開くと、図面が差し替わり cloudId が付く。
               削除は DELETE を送る
    ・release : 設計完了のあと cloudOnRelease が出図物を 1 ファイルずつ PUT し、記録を POST し、
@@ -72,8 +73,15 @@ const R = await p.evaluate(async () => {
   await UI.saveOver();
   const n1 = calls.filter(c => c.m === "PUT").length, pk1 = picker;
   const keep = App.project.cloudId; delete App.project.cloudId;
-  try { await UI.saveOver(); } catch (e) { /* 保存先なし */ }
-  out.saveOver = { cloudPut: n1 - n0, pickerWhileCloud: pk1, pickerAfter: picker, cloudPut2: calls.filter(c => c.m === "PUT").length - n1 };
+  await UI.saveOver();                                   // どこにも保存していない図面 → クラウドへ (id が振られる)
+  const n2 = calls.filter(c => c.m === "PUT").length, newId = App.project.cloudId;
+  delete App.project.cloudId;
+  let written = 0;
+  App.fileHandle = { name: "x.ecad.json", createWritable: async () => ({ write: async () => { written++; }, close: async () => {} }) };
+  await UI.saveOver();                                   // ファイルを開いた図面 → そのファイルへ
+  App.fileHandle = null;
+  out.saveOver = { cloudPut: n1 - n0, pickerWhileCloud: pk1, pickerAfter: picker, cloudPut2: n2 - n1, newId: !!newId && newId !== keep,
+    filePut: calls.filter(c => c.m === "PUT").length - n2, written, fileId: App.project.cloudId };
   App.project.cloudId = keep;
   // ── open ──
   store.projects.other = { meta: { id: "other", name: "別の案件", dwg_no: "B-100", rev: "1", pages: 5, devices: 9, wires: 4, updated_at: "2026-02-02T03:04:00Z", updated_by: "a@example.com" },
@@ -120,8 +128,9 @@ const checks = {
   noPageErrors: errs.length === 0,
   detect: R.detect.file === false && R.detect.ok === true && R.detect.email === "me@example.com" && R.detect.badge,
   save: R.save.id1 && R.save.same && R.save.newId && R.save.name === "クラウド案件" && R.save.hasProgress && R.save.devices === 1 && R.save.dirty === false && R.save.stored === 2,
-  saveOver: R.saveOver.cloudPut === 1 && R.saveOver.pickerWhileCloud === 0 && R.saveOver.pickerAfter === 1 && R.saveOver.cloudPut2 === 0,
-  open: R.open.rows === 3 && R.open.marked && R.open.name === "別の案件" && R.open.cloudId === "other" && R.open.hasKZ && R.open.closed && R.open.deleted,
+  saveOver: R.saveOver.cloudPut === 1 && R.saveOver.pickerWhileCloud === 0 && R.saveOver.pickerAfter === 0 && R.saveOver.cloudPut2 === 1 && R.saveOver.newId &&
+    R.saveOver.filePut === 0 && R.saveOver.written === 1 && R.saveOver.fileId === undefined,
+  open: R.open.rows === 4 && R.open.marked && R.open.name === "別の案件" && R.open.cloudId === "other" && R.open.hasKZ && R.open.closed && R.open.deleted,
   release: R.release.id === "rel_x1" && R.release.files === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.stored === "rel_x1/a_rev1_p1.pdf|rel_x1/a_rev1.ecad.json" &&
     R.release.rec === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.savedAfter,
   share: R.share.btn && /\/share\/t{48}$/.test(R.share.url) && R.share.req && R.share.savedFirst && R.share.disabledWithoutId,

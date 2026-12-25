@@ -3208,8 +3208,9 @@ UI.saveOver = async () => {
   saveLocal(); // ブラウザ保存は常に更新 (次回起動時の復元用)
   // 設計進捗を Slack (→ Claude Duet) へ (設定「上書き保存のたびに投稿」が ON のときだけ。結果は待たない)
   if (typeof progressOnSave === "function") progressOnSave();
-  // クラウドから開いた / クラウドに保存した図面は、上書き保存もクラウドへ (ファイルの保存先は使わない)
-  if (typeof Cloud !== "undefined" && Cloud.ok && App.project.cloudId) { await UI.cloudSave(); return; }
+  // クラウドが使えるときは上書き保存もクラウドへ: クラウドの案件 (cloudId あり) はもちろん、
+  // まだどこにも保存していない図面も (ファイルを開いた/ファイルに保存した図面だけは、そのファイルへ)
+  if (typeof Cloud !== "undefined" && Cloud.ok && (App.project.cloudId || (!App.fileHandle && !App.pendingHandle))) { await UI.cloudSave(); return; }
   // 前回の保存先が残っていれば、ユーザー操作の流れで書き込み権限を再取得する
   if (!App.fileHandle && App.pendingHandle) {
     try {
