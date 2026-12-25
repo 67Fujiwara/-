@@ -42,13 +42,23 @@ function cloudProgressPayload() {
   try { const r = buildProgressReport(); return { json: r, md: progressMarkdown(r) }; } catch (e) { return null; }
 }
 
+/** 部品表 (回路図の機器) — クラウド保存と一緒に送る。案件 (Panel Studio との突き合わせ) と購買が読む。
+    型式は "—" を空にし、数量はデバイスタグの数 */
+function cloudBomPayload() {
+  if (typeof buildBOM !== "function") return null;
+  try {
+    return buildBOM().map(r => ({ name: r.name, model: r.typeRef && r.typeRef !== "—" ? String(r.typeRef) : "", qty: r.tags.length, tags: r.tags.slice(0, 50),
+      cable: !!r.cable, len: r.cable ? +(r.len || 0).toFixed(1) : undefined }));
+  } catch (e) { return null; }
+}
+
 /** 今の図面をクラウドへ保存する (初回は案件 id を振る)。戻り値: 保存結果 or null */
 async function cloudSave(opts = {}) {
   if (!Cloud.ok) { UI.setMsg("クラウドが使えません (https で開いてサインインしてください)"); return null; }
   if (!App.project.cloudId || opts.asNew) App.project.cloudId = cloudNewId();
   if (typeof syncProjectSymbols === "function") syncProjectSymbols();
   const id = App.project.cloudId;
-  const body = JSON.stringify({ project: App.project, progress: cloudProgressPayload(), note: opts.note || "" });
+  const body = JSON.stringify({ project: App.project, progress: cloudProgressPayload(), bom: cloudBomPayload(), note: opts.note || "" });
   const res = await cloudJSON(`/api/projects/${encodeURIComponent(id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body });
   App.dirty = false;
   if (UI.updateSaveButton) UI.updateSaveButton();
@@ -103,6 +113,50 @@ async function cloudShare(kind, ref, days = 365) {
   return cloudJSON(`/api/shares`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, ref, days }) });
 }
 
+/* ── 案件 (Panel Studio との紐づけ) ── 両アプリは同じクラウドなので、相手の案件一覧・部品表・出図物を読める */
+const cloudPeerProjects = () => cloudJSON("/api/peer/projects").then(j => j.projects || []);
+/** この図面の案件 (無ければ null) */
+async function cloudJobOfProject() {
+  if (!App.project.cloudId) return null;
+  const jobs = (await cloudJSON(`/api/jobs?project=${encodeURIComponent(App.project.cloudId)}`)).jobs || [];
+  return jobs[0] || null;
+}
+/** Panel Studio の案件と紐づける (未保存ならまず保存して案件 id を付ける) */
+async function cloudJobLink(psId, name) {
+  if (!App.project.cloudId) await cloudSave();
+  return cloudJSON("/api/jobs", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ecad_id: App.project.cloudId, ps_id: psId, name: name || App.project.name, job_no: projectMeta().dwgNo || "" }) });
+}
+const cloudJobView = id => cloudJSON(`/api/jobs/${encodeURIComponent(id)}`);
+/** Panel Studio の最新の設計完了から、ElectraCAD 用 JSON (盤図 4 枚) を取って図面に差し込む */
+async function cloudPullPanelSheets(psId) {
+  const rels = (await cloudJSON(`/api/peer/projects/${encodeURIComponent(psId)}/releases`)).releases || [];
+  const hit = rels.map(r => ({ r, f: (r.files || []).find(f => /_electracad\.json$/i.test(f)) })).find(x => x.f);
+  if (!hit) throw new Error("Panel Studio 側にまだ設計完了の出図物がありません (Panel Studio で「設計完了」すると盤図が上がります)");
+  const data = await cloudJSON(`/api/peer/releases/${encodeURIComponent(hit.r.id)}/files/${encodeURIComponent(hit.f)}`);
+  commit();
+  const res = panelInsertPages(data);
+  UI.renumberPages();
+  const first = App.project.pages.findIndex(p2 => p2.kind === "panel");
+  if (first >= 0) { App.pageIdx = first; applySheet(curPage()); }
+  UI.refresh(true);
+  saveLocal();
+  return { ...res, release: hit.r, file: hit.f };
+}
+/** 案件の閲覧専用リンクを Duet に読ませる指示文 (電気・盤・部品表をまとめて) */
+function cloudJobDuetPrompt(url) {
+  const link = url || "<案件の閲覧専用リンク>";
+  return `あなたは制御盤の設計 (電気図面 = ElectraCAD、盤配置 = Panel Studio) と購買を進めるアシスタントです。
+毎朝 8:30 に ${link}?format=md を読んでください (サインイン不要。案件の電気設計・盤設計それぞれの進捗と、回路図と盤配置を突き合わせた部品表が入っています。JSON は ?format=md を外す、部品表の CSV は ?format=csv)。
+
+やってほしいこと:
+1. 電気設計・盤設計それぞれの完了率と「次にやること」を 3 行以内でまとめる。
+2. 部品表で「盤に未配置」があれば盤設計の担当に、「回路図に無い」「数量不一致」があれば電気設計の担当に確認を出す。「単価なし」は購買に見積依頼のタスクを起こす。
+3. 電気設計と盤設計の両方が設計完了になったら、部品表 (CSV) から発注リストを作り、購買 (発注)・板金 (加工穴 DXF)・組立 (機器つき PDF と電気図面) のタスクを起こして担当を割り当てる。
+4. 全体の % が 3 日変わらない案件は、止まっている理由を本人に聞いて催促する。
+設計内容・数量・単価を勝手に変えないこと。判断に迷うことは質問として返すこと。`;
+}
+
 /* ── UI ── */
 UI.updateCloudBadge = () => {
   const el = document.getElementById("cloudBadge");
@@ -142,4 +196,103 @@ UI.cloudOpen = async () => {
     try { await cloudJSON(`/api/projects/${encodeURIComponent(r.id)}`, { method: "DELETE" }); m.close(); UI.cloudOpen(); }
     catch (e) { alert("削除できませんでした: " + e.message); }
   }));
+};
+
+/** 案件ダイアログ: Panel Studio の案件と紐づけ、両方の進捗と部品表の突き合わせを見る。
+    盤図の取り込み・案件の閲覧専用リンク (Duet 用) もここ */
+UI.openJob = async () => {
+  if (!Cloud.ok) { UI.setMsg("クラウドが使えません (https で開いてサインインしてください)"); return; }
+  const fmt = t => (t || "").slice(0, 16).replace("T", " ");
+  const yen = n => "¥" + Math.round(n || 0).toLocaleString("ja-JP");
+  let job = null, view = null, peers = [];
+  try {
+    job = await cloudJobOfProject();
+    if (job) view = await cloudJobView(job.id); else peers = await cloudPeerProjects();
+  } catch (e) { alert("案件の情報を取れませんでした: " + e.message); return; }
+  const JOB_SHARE_KEY = "ecad.jobShares";
+  const shares = (() => { try { return JSON.parse(localStorage.getItem(JOB_SHARE_KEY) || "{}") || {}; } catch (e) { return {}; } })();
+  const sideRow = (x, label) => !x
+    ? `<div class="rel-row" style="grid-template-columns:170px 1fr"><span><b>${label}</b></span><span class="rel-dim">未紐づけ</span></div>`
+    : `<div class="rel-row" style="grid-template-columns:170px 1fr"><span><b>${label}</b></span>
+       <span>${escXML(x.name || "(案件が見つかりません)")} — ${x.percent === null ? '<span class="rel-dim">進捗なし (まだクラウドに保存していない)</span>' : `<b>${x.done}/${x.total} ステップ (${x.percent}%)</b>`}
+       <span class="rel-dim mono" style="font-size:11px"> 更新 ${fmt(x.updated_at)}</span>
+       ${x.myTasks && x.myTasks.length ? `<br><span class="rel-dim" style="font-size:11.5px">次: ${escXML(x.myTasks.slice(0, 3).join(" ／ "))}</span>` : ""}</span></div>`;
+  const stCls = st => st === "一致" ? "rel-ok" : st === "派生部品 (盤)" ? "rel-dim" : "rel-bad";
+  const bomRows = view ? [...view.bom.lines.map(l => ({ ...l, st: l.status })), ...view.bom.derived.map(l => ({ ...l, qtyEcad: "", qtyPanel: l.qty, st: "派生部品 (盤)" }))] : [];
+  const body = h(`<div>
+    ${job ? `
+    <div class="prop-note" style="margin-top:0">案件 <b>${escXML(view.name || App.project.name)}</b>${view.job_no ? ` (${escXML(view.job_no)})` : ""} — 全体 <b>${view.percent}%</b>。
+      電気図面 (この図面) と盤配置 (Panel Studio) を同じ案件として、進捗と部品表をまとめて見ます。</div>
+    <div class="rel-rows" id="jbSides">${sideRow(view.electracad, "電気設計 (ElectraCAD)")}${sideRow(view.panel, "盤設計 (Panel Studio)")}</div>
+    <div class="prop-sect">部品表の突き合わせ (回路図 × 盤配置)</div>
+    <div class="prop-note" style="margin-top:0" id="jbSummary">${view.bom.summary.lines} 品目 ・ 一致 ${view.bom.summary.matched} ・ <span class="${view.bom.summary.missingInPanel ? "rel-bad" : ""}">盤に未配置 ${view.bom.summary.missingInPanel}</span> ・
+      <span class="${view.bom.summary.missingInSchematic ? "rel-bad" : ""}">回路図に無い ${view.bom.summary.missingInSchematic}</span> ・ 数量不一致 ${view.bom.summary.qtyMismatch} ・ 単価なし ${view.bom.summary.noPrice} ・ 派生部品 ${view.bom.summary.derived} ・ 合計 ${yen(view.bom.summary.total)}
+      ${!view.bom.summary.hasSchematic ? '<br><span class="rel-bad">この図面の部品表がまだクラウドにありません — 一度クラウドに保存してください</span>' : ""}
+      ${!view.bom.summary.hasPanel && view.panel ? '<br><span class="rel-bad">Panel Studio 側の部品表がまだありません — Panel Studio で「ElectraCAD 連携 › 回路図の部品を取り込む」をしてクラウドに保存してください</span>' : ""}</div>
+    <div class="rel-head" style="grid-template-columns:1fr 1fr 70px 70px 90px 110px"><span>型式</span><span>品名 / メーカー</span><span>回路図</span><span>盤</span><span>金額</span><span>状態</span></div>
+    <div class="rel-rows" id="jbBom" style="max-height:260px;overflow:auto">${bomRows.length ? bomRows.map(l => `
+      <div class="rel-row" style="grid-template-columns:1fr 1fr 70px 70px 90px 110px">
+        <span class="mono">${escXML(l.model)}</span><span class="rel-dim">${escXML(l.name || "")}${l.maker ? ` / ${escXML(l.maker)}` : ""}</span>
+        <span>${l.qtyEcad}</span><span>${l.qtyPanel}</span><span class="rel-dim">${l.amount != null ? yen(l.amount) : "—"}</span><span class="${stCls(l.st)}">${escXML(l.st)}</span>
+      </div>`).join("") : '<div class="se-empty" style="padding:18px">部品表がまだありません</div>'}</div>
+    ${view.myTasks.length ? `<div class="prop-sect">次にやること</div><ul style="margin:4px 0 0 18px;font-size:12.5px">${view.myTasks.map(t => `<li>${escXML(t)}</li>`).join("")}</ul>` : ""}
+    <div class="prop-sect">Claude Duet に読ませる (案件まとめ)</div>
+    <div class="prop-note" style="margin-top:0">案件の閲覧専用リンクは、電気・盤の進捗と突き合わせた部品表を 1 つで返します (JSON / ?format=md / ?format=csv)。Duet にはこのリンクの指示文を貼れば、両方の催促と購買のタスク起こしまでします。</div>
+    <div class="prop-row" style="display:flex;gap:8px;align-items:center">
+      <button class="btn-solid" id="jbShare">案件の閲覧専用リンクを発行</button>
+      <input id="jbShareUrl" class="mono" readonly value="${escAttr(shares[job.id] || "")}" placeholder="発行するとここに URL が出ます (コピーされます)" style="flex:1"/>
+    </div>` : `
+    <div class="prop-note" style="margin-top:0">この図面はまだ Panel Studio の案件と紐づいていません。盤配置側の案件を選んで紐づけると、両方の進捗と部品表 (回路図の機器 × 盤に置いた機器) をまとめて見られ、Duet にも 1 本のリンクで渡せます。
+      ${!App.project.cloudId ? "紐づけるとき、この図面もクラウドに保存されます。" : ""}</div>
+    <div class="prop-row"><label>Panel Studio の案件</label>
+      <select id="jbPeer" class="mono" style="width:100%">${peers.length ? peers.map(p => `<option value="${escAttr(p.id)}">${escXML(p.name)}${p.model ? ` (${escXML(p.model)})` : ""} — ${p.status === "done" ? "完了" : "設計中"} ・ ${escXML(p.updated_by || "")} ${fmt(p.updated_at)}</option>`).join("") : '<option value="">(Panel Studio のクラウド案件がまだありません — Panel Studio 側で「クラウドに保存」してください)</option>'}</select></div>
+    <div class="prop-row"><label>案件名</label><input id="jbName" value="${escAttr(App.project.name)}" style="width:100%"/></div>`}
+  </div>`);
+  const foot = h(`<div style="display:flex;gap:8px;width:100%;flex-wrap:wrap">
+    ${job ? `<button class="btn-solid" id="jbPull" ${view.panel ? "" : "disabled"}>盤図を取り込む (Panel Studio の最新の設計完了)</button>
+      <button class="btn-solid" id="jbDuet">Duet の指示文をコピー (案件)</button>
+      <button class="btn-solid" id="jbUnlink">紐づけを解除</button>` : `<button class="btn-solid primary" id="jbLink" ${peers.length ? "" : "disabled"}>紐づける</button>`}
+    <span style="flex:1"></span>
+    <button class="btn-solid" id="jbClose">閉じる</button>
+  </div>`);
+  const m = UI.openModal({ title: "案件 (Panel Studio 連携)", sub: "電気図面と盤配置を同じ案件として、進捗と部品表をまとめる", body, foot, wide: true });
+  const copy = async (text, what) => {
+    try { await navigator.clipboard.writeText(text); UI.setMsg(`${what}をコピーしました`); }
+    catch (e) { downloadFile(`${what}.txt`, text, "text/plain"); UI.setMsg(`${what}をファイルに保存しました (クリップボードが使えないため)`); }
+  };
+  foot.querySelector("#jbClose").addEventListener("click", m.close);
+  const q = sel => body.querySelector(sel) || foot.querySelector(sel);
+  if (!job) {
+    q("#jbLink").addEventListener("click", async () => {
+      const psId = q("#jbPeer").value;
+      if (!psId) return;
+      try { await cloudJobLink(psId, q("#jbName").value.trim()); m.close(); UI.openJob(); }
+      catch (e) { alert("紐づけできませんでした: " + e.message); }
+    });
+    return;
+  }
+  q("#jbUnlink").addEventListener("click", async () => {
+    if (!confirm("この図面と Panel Studio の案件の紐づけを解除しますか？ (図面も盤配置も消えません)")) return;
+    try { await cloudJSON(`/api/jobs/${encodeURIComponent(job.id)}`, { method: "DELETE" }); m.close(); UI.openJob(); }
+    catch (e) { alert("解除できませんでした: " + e.message); }
+  });
+  q("#jbPull").addEventListener("click", async () => {
+    if (App.sim.running) { UI.setMsg("シミュレーション中は取り込みできません"); return; }
+    try {
+      const r = await cloudPullPanelSheets(job.ps_id);
+      m.close();
+      UI.toast(`Panel Studio の盤図 ${r.added} ページを差し込みました (${r.file})` + (r.replaced ? ` — 同じキャビネットの ${r.replaced} ページを置き換え` : ""), 6000);
+    } catch (e) { alert("盤図を取り込めませんでした:\n" + e.message); }
+  });
+  q("#jbDuet").addEventListener("click", () => copy(cloudJobDuetPrompt(q("#jbShareUrl").value.trim()), "Duet の指示文 (案件)"));
+  q("#jbShare").addEventListener("click", async () => {
+    try {
+      await cloudSave();                                   // 最新の進捗・部品表を載せてから発行
+      const sh = await cloudShare("job", job.id, 365);
+      shares[job.id] = sh.url;
+      try { localStorage.setItem(JOB_SHARE_KEY, JSON.stringify(shares)); } catch (e) { /* 無視 */ }
+      q("#jbShareUrl").value = sh.url;
+      await copy(sh.url, "案件の公開リンク");
+    } catch (e) { alert("リンクを発行できませんでした: " + e.message); }
+  });
 };

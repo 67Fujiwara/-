@@ -268,8 +268,6 @@ UI.runRelease = async (opt) => {
   const saved = await relPutSnapshot(id, App.project);
   relSaveList(relList().map(r => (r.id === id ? { ...r, saved } : r)));
   if (!saved) UI.setMsg("設計完了しました (図面本体は保存できませんでした。履歴からの再出力はできません)");
-  // 設計進捗を Slack (→ Claude Duet) へ知らせる (設定が ON のときだけ。失敗しても出図は成立)
-  if (typeof progressOnRelease === "function") await progressOnRelease(entry);
   /* 出図が済んだ案件は「作業中」の一覧から外す — 図面は設計完了履歴に
      保存済みで、「設計完了履歴 → 開く」からいつでも戻せる。
      マスターファイルの枠 (標準回路のひな型) は消さない */

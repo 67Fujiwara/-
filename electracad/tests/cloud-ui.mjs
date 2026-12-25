@@ -13,6 +13,12 @@
               図面も保存する。履歴の記録に cloudRelease が残る
    ・share   : 設計進捗ダイアログの「閲覧専用リンクを発行」が保存 → POST /api/shares →
               URL を欄に出す。cloudId が無いときはボタンが無効
+   ・bom     : クラウド保存の PUT に部品表 (bom: 型式・数量・タグ) が入る。"—" の型式は空
+   ・job     : プロジェクト › 案件 (Panel Studio 連携)… — 未紐づけなら相手の案件一覧 (GET /api/peer/projects)
+              から選んで POST /api/jobs。紐づけ後は案件ビュー (両方の % と突き合わせた部品表)、
+              「盤図を取り込む」が相手の最新の設計完了から _electracad.json を取って 4 ページ差し込む、
+              「案件の閲覧専用リンクを発行」は保存 → POST /api/shares kind=job、Duet の指示文にその URL、
+              「紐づけを解除」で DELETE
    ・menu    : ファイルメニューに 3 項目がある */
 import { chromium } from "playwright-core";
 const b = await chromium.launch({
@@ -27,7 +33,17 @@ await p.waitForTimeout(900);
 const R = await p.evaluate(async () => {
   const out = {};
   // 偽の API
-  const store = { projects: {}, releases: {}, files: {}, shares: [] };
+  const store = { projects: {}, releases: {}, files: {}, shares: [], jobs: [] };
+  const psSheet = { format: "panel-studio/electracad-sheets", version: 1, job: { jobNo: "J-9" }, panel: { id: "BOX-9", model: "BOX-9", outer: { w: 600, h: 400, d: 250 } },
+    sheets: ["cabinet_full", "cabinet_holes", "plate_full", "plate_holes"].map(id => ({ id, title: id, extent: { w: 600, h: 400 }, entities: [{ t: "line", x1: 0, y1: 0, x2: 600, y2: 0 }] })) };
+  const jobView = j => ({ kind: "job", id: j.id, name: j.name, job_no: j.job_no, percent: 45, done: 6, total: 14, bomOk: false,
+    electracad: { app: "electracad", name: "クラウド案件", percent: 30, done: 2, total: 7, myTasks: ["型式を入れる"], updated_at: "2026-01-01T00:00:00Z" },
+    panel: { app: "panel-studio", name: "制御盤X", percent: 50, done: 3, total: 6, myTasks: [], updated_at: "2026-01-02T00:00:00Z" },
+    bom: { lines: [{ model: "SC-N1", name: "電磁接触器", maker: "富士", qtyEcad: 1, qtyPanel: 1, qty: 1, unit: "個", unitPrice: 3000, amount: 3000, status: "一致", tags: ["-KM1"] },
+      { model: "MY2N", name: "リレー", maker: "", qtyEcad: 1, qtyPanel: 0, qty: 1, unit: "個", unitPrice: null, amount: null, status: "盤に未配置", tags: ["-K1"] }],
+      derived: [{ model: "PFP-100N", name: "レール", maker: "", qty: 2, unit: "本", unitPrice: 500, amount: 1000 }],
+      summary: { lines: 2, matched: 1, missingInPanel: 1, missingInSchematic: 0, qtyMismatch: 0, noPrice: 1, noModel: 0, derived: 1, total: 4000, hasPanel: true, hasSchematic: true } },
+    myTasks: ["[電気] 型式を入れる", "[盤] 回路図にあって盤に未配置の機器 1 品目を配置する"] });
   const calls = [];
   window.fetch = async (url, opt = {}) => {
     const u = String(url).replace(/^https?:\/\/[^/]+/, "");
@@ -46,6 +62,17 @@ const R = await p.evaluate(async () => {
     }
     if ((mm = /^\/api\/releases\/([^/]+)\/files\/(.+)$/.exec(u)) && m === "PUT") { store.files[mm[1] + "/" + decodeURIComponent(mm[2])] = opt.body; return ok({ ok: true }); }
     if ((mm = /^\/api\/projects\/([^/]+)\/releases$/.exec(u)) && m === "POST") { const body = JSON.parse(opt.body); store.releases[body.id] = body; return ok({ ok: true, id: body.id }); }
+    if (u === "/api/peer/projects" && m === "GET") return ok({ app: "panel-studio", projects: [{ id: "ps9", name: "制御盤X", model: "BOX-9", status: "draft", updated_by: "ps@example.com", updated_at: "2026-01-02T00:00:00Z" }] });
+    if (u === "/api/peer/projects/ps9/releases") return ok({ app: "panel-studio", releases: [{ id: "psrelNew", files: ["制御盤X.pdf"] }, { id: "psrelOld", files: ["制御盤X.pdf", "制御盤X_electracad.json"] }] });
+    if (u === "/api/peer/releases/psrelOld/files/" + encodeURIComponent("制御盤X_electracad.json")) return ok(psSheet);
+    if ((mm = /^\/api\/jobs\?project=([^&]+)$/.exec(u)) && m === "GET") return ok({ jobs: store.jobs.filter(j => j.ecad_id === decodeURIComponent(mm[1])) });
+    if (u === "/api/jobs" && m === "POST") { const body = JSON.parse(opt.body); const j = { id: "jobA", ...body }; store.jobs.push(j); return ok({ ok: true, id: j.id, updated: false }); }
+    if ((mm = /^\/api\/jobs\/([^/?]+)$/.exec(u))) {
+      const j = store.jobs.find(x => x.id === mm[1]);
+      if (!j) return ok({ error: "nf" }, 404);
+      if (m === "GET") return ok(jobView(j));
+      if (m === "DELETE") { store.jobs.splice(store.jobs.indexOf(j), 1); return ok({ ok: true }); }
+    }
     if (u === "/api/shares" && m === "POST") { const body = JSON.parse(opt.body); const token = "t".repeat(48); store.shares.push(body); return ok({ ok: true, token, url: "https://x.example/share/" + token }); }
     return ok({ error: "nf" }, 404);
   };
@@ -132,9 +159,57 @@ const R = await p.evaluate(async () => {
   out.share.newId = !!issuedId && issuedId !== "other" && !!store.projects[issuedId];
   out.share.newRef = store.shares.length === 2 && store.shares[1].ref === issuedId;
   document.querySelector("#pgClose").click();
+  // ── bom ── (保存の body に部品表が入る)
+  App.project.cloudId = "bomtest";
+  const pgNow = App.project.pages.find(isDrawingPage);           // (open で図面が差し替わっているので今のページ)
+  const kk = addDevice(pgNow, "coil", 300, 100, { tag: "-K9" }); kk.typeRef = "MY2N"; App.labelRev++;
+  await UI.cloudSave();
+  const bomBody = JSON.parse(calls.filter(c => c.m === "PUT" && /\/api\/projects\/bomtest$/.test(c.u)).pop().body).bom || null;
+  const bomK9 = bomBody && bomBody.find(l => l.tags.includes("-K9"));
+  out.bom = { isArr: Array.isArray(bomBody) && bomBody.length >= 1, k9: !!bomK9 && bomK9.model === "MY2N" && bomK9.qty === 1 && bomK9.name.length > 0,
+    noDash: !!bomBody && bomBody.every(l => l.model !== "—"), fromBuild: !!bomBody && bomBody.length === buildBOM().length };
+  // ── job ──
+  App.project.cloudId = "other";
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await UI.openJob(); await wait(100);
+  out.job = { unlinked: !!document.querySelector("#jbPeer") && !document.querySelector("#jbBom"), peer: document.querySelector("#jbPeer option") && document.querySelector("#jbPeer option").value === "ps9",
+    peerText: /制御盤X \(BOX-9\)/.test(document.querySelector("#jbPeer option").textContent) };
+  document.querySelector("#jbName").value = "案件X";
+  document.querySelector("#jbLink").click(); await wait(300);
+  const posted = store.jobs[0];
+  out.job.linked = !!posted && posted.ecad_id === "other" && posted.ps_id === "ps9" && posted.name === "案件X";
+  // 紐づけ後はダイアログが開き直って案件ビューになる
+  out.job.view = !!document.querySelector("#jbBom") && !document.querySelector("#jbPeer") && document.querySelector("#jbSides").textContent.includes("制御盤X") &&
+    document.querySelector("#jbSides").textContent.includes("3/6 ステップ (50%)") && document.querySelector("#jbSides").textContent.includes("2/7 ステップ (30%)") &&
+    document.querySelector("#jbSummary").textContent.includes("盤に未配置 1") && document.querySelector("#jbBom").textContent.includes("PFP-100N") &&
+    document.querySelectorAll("#jbBom .rel-row").length === 3 && document.body.textContent.includes("全体 45%") && document.body.textContent.includes("[盤] 回路図にあって盤に未配置");
+  // 盤図を取り込む: 最新の設計完了は PDF だけ → その前の _electracad.json を使う。4 ページ増える
+  const pagesBefore = App.project.pages.length;
+  document.querySelector("#jbPull").click(); await wait(400);
+  const panelPages = App.project.pages.filter(p2 => p2.kind === "panel");
+  out.job.pulled = { added: App.project.pages.length - pagesBefore, panels: panelPages.length, jobNo: panelPages[0] && panelPages[0].panel.jobNo, cab: panelPages[0] && panelPages[0].panel.cabId,
+    fetched: calls.some(c => /\/api\/peer\/releases\/psrelOld\/files\//.test(c.u)), closed: !document.querySelector("#jbBom"), onPanel: curPage().kind === "panel" };
+  // 案件のリンクを発行 (保存してから kind=job)、Duet の指示文にその URL が入る
+  await UI.openJob(); await wait(100);
+  const putsBeforeJob = calls.filter(c => c.m === "PUT").length, sharesBefore = store.shares.length;
+  let clip2 = ""; navigator.clipboard.writeText = async t => { clip2 = t; };
+  document.querySelector("#jbShare").click(); await wait(300);
+  const jobShare = store.shares[store.shares.length - 1];
+  out.job.share = { kind: jobShare && jobShare.kind, ref: jobShare && jobShare.ref, n: store.shares.length - sharesBefore, savedFirst: calls.filter(c => c.m === "PUT").length === putsBeforeJob + 1,
+    url: document.querySelector("#jbShareUrl").value, copied: clip2 === document.querySelector("#jbShareUrl").value };
+  document.querySelector("#jbDuet").click(); await wait(50);
+  out.job.duet = clip2.includes(out.job.share.url + "?format=md") && clip2.includes("盤に未配置") && clip2.includes("単価なし") && clip2.includes("発注リスト") && clip2.includes("?format=csv");
+  // 開き直しても URL が残る。解除で DELETE → 未紐づけの画面に戻る
+  document.querySelector("#jbClose").click();
+  await UI.openJob(); await wait(100);
+  out.job.remembered = document.querySelector("#jbShareUrl").value === out.job.share.url;
+  window.confirm = () => true;
+  document.querySelector("#jbUnlink").click(); await wait(300);
+  out.job.unlinkedAgain = store.jobs.length === 0 && !!document.querySelector("#jbPeer");
+  document.querySelector("#jbClose").click();
   // ── menu ──
-  const labels = JSON.stringify(UI.menus ? Object.values(UI.menus) : []);
-  out.menu = ["クラウドから開く…", "クラウドに保存", "別の案件としてクラウドに保存"].every(t => labels.includes(t)) || !!document.querySelector("#menubar");
+  const labels = Object.values(MENUS).flat().map(i => i.label || "");
+  out.menu = ["クラウドから開く…", "クラウドに保存", "別の案件としてクラウドに保存", "案件 (Panel Studio 連携)…"].every(t => labels.includes(t)) && labels.filter(l => l === "案件 (Panel Studio 連携)…").length === 2;
   return out;
 });
 
@@ -148,6 +223,10 @@ const checks = {
   release: R.release.id === "rel_x1" && R.release.files === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.stored === "rel_x1/a_rev1_p1.pdf|rel_x1/a_rev1.ecad.json" &&
     R.release.rec === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.savedAfter,
   share: R.share.btn && /\/share\/t{48}$/.test(R.share.url) && R.share.req && R.share.savedFirst && R.share.prefilled && R.share.duetHasUrl && R.share.enabledWithoutId && R.share.emptyWithoutId && R.share.newId && R.share.newRef,
+  bom: R.bom.isArr && R.bom.k9 && R.bom.noDash && R.bom.fromBuild,
+  job: R.job.unlinked && R.job.peer && R.job.peerText && R.job.linked && R.job.view && R.job.pulled.added === 4 && R.job.pulled.panels === 4 && R.job.pulled.jobNo === "J-9" && R.job.pulled.cab === "BOX-9" &&
+    R.job.pulled.fetched && R.job.pulled.closed && R.job.pulled.onPanel && R.job.share.kind === "job" && R.job.share.ref === "jobA" && R.job.share.n === 1 && R.job.share.savedFirst &&
+    /\/share\/t{48}$/.test(R.job.share.url) && R.job.share.copied && R.job.duet && R.job.remembered && R.job.unlinkedAgain,
   menu: R.menu === true,
 };
 const bad = Object.entries(checks).filter(([, v]) => !v);

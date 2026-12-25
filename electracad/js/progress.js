@@ -2,22 +2,11 @@
    ElectraCAD Studio — 設計進捗レポートと Claude Duet 連携
 
    図面のデータから「どこまで終わっているか」を自動で判定し、レポート
-   (Markdown + JSON) にする。レポートは Slack (Incoming Webhook) へ投稿でき、
-   Claude Duet はコネクタ経由でその Slack チャンネルを読んで、毎朝の
-   ブリーフィング・タスク・催促を出す (Duet 側の指示文もここで作る)。
-
-   Webhook の URL は秘密なので図面ファイルには入れず、このブラウザの
-   localStorage にだけ置く。
+   (Markdown + JSON) にする。レポートはクラウドに保存するたびに一緒に保存され、
+   閲覧専用リンク (/share/…、サインイン不要) で Claude Duet が毎朝読む。
+   Duet 側に貼る指示文もここで作る。Panel Studio との案件の紐づけ (両方の進捗と
+   部品表の突き合わせ) は cloud.js の UI.openJob。
    ═══════════════════════════════════════════════════════════════ */
-const PROG_KEY = "electracad.progress";          // { webhook, onRelease, onSave, channel }
-
-function progressSettings() {
-  try { return Object.assign({ webhook: "", onRelease: true, onSave: false, channel: "" }, JSON.parse(localStorage.getItem(PROG_KEY) || "{}")); }
-  catch (e) { return { webhook: "", onRelease: true, onSave: false, channel: "" }; }
-}
-function progressSaveSettings(s) {
-  try { localStorage.setItem(PROG_KEY, JSON.stringify(s)); } catch (e) { /* 容量超過は無視 */ }
-}
 
 /** 設計進捗: ステップごとの残件を図面から数える。手で付ける ✓ は持たない —
     図面が直れば自動で進む (EPLAN のプロジェクトチェックの考え方) */
@@ -119,16 +108,12 @@ function progressRememberShare(cloudId, url) {
   try { localStorage.setItem(PROG_SHARE_KEY, JSON.stringify(all)); } catch (e) { /* 容量超過は無視 */ }
 }
 
-/** Claude Duet のチャンネルに貼る指示文。進捗のブリーフィング・催促・設計完了後の
-    タスク起こしをさせる。閲覧専用リンク (shareUrl) があればそれを毎朝読む指示にし、
-    無ければ Slack のチャンネルを読む指示にする */
-function progressDuetPrompt(channel, shareUrl) {
-  const ch = channel || "#電気設計-進捗";
-  const source = shareUrl
-    ? `毎朝 8:30 に ${shareUrl}?format=md を読んでください (サインイン不要の閲覧専用リンク。設計 CAD (ElectraCAD) がクラウドに保存するたびに最新の「電気設計 進捗」に更新されます。JSON が欲しければ ?format=md を外す)。`
-    : `Slack の ${ch} に、設計 CAD (ElectraCAD) が「電気設計 進捗」というレポートを投稿します。`;
+/** Claude Duet に貼る指示文。閲覧専用リンク (shareUrl) を毎朝読み、進捗のブリーフィング・
+    催促・設計完了後のタスク起こしをさせる。リンクが未発行なら差し込み欄を残す */
+function progressDuetPrompt(shareUrl) {
+  const link = shareUrl || "<設計進捗ダイアログで発行した閲覧専用リンク>";
   return `あなたは電気設計 (制御盤の電気図面) の進捗を見守るアシスタントです。
-${source}
+毎朝 8:30 に ${link}?format=md を読んでください (サインイン不要の閲覧専用リンク。設計 CAD (ElectraCAD) がクラウドに保存するたびに最新の「電気設計 進捗」に更新されます。JSON が欲しければ ?format=md を外す)。
 レポートは案件ごとに、次の 7 ステップの完了/残件を書いています:
 回路図 (検図エラー 0 で完了) / I/O 割付 / 部品選定 (型式) / 端子台 / 検図 (DRC) / 署名 / 設計完了 (出図)。
 「次にやること」はその時点で私がやるべき作業です。
@@ -142,37 +127,12 @@ ${source}
 5. レポートの無い案件については推測で話さない。`;
 }
 
-/** Slack Incoming Webhook へ投稿する。ブラウザからは CORS の事前確認に Slack が
-    応えないので、no-cors で送る (応答は読めない。送信できたら true) */
-async function progressPostSlack(text, webhook) {
-  const url = webhook || progressSettings().webhook;
-  if (!/^https:\/\/hooks\.slack\.com\//.test(url)) throw new Error("Slack の Webhook URL (https://hooks.slack.com/…) を設定してください");
-  await fetch(url, { method: "POST", mode: "no-cors", body: JSON.stringify({ text }) });
-  return true;
-}
-
-/** 設計完了のあとに呼ばれる (release.js)。設定が ON なら Slack へ完了を投稿 */
-async function progressOnRelease(entry) {
-  const s = progressSettings();
-  if (!s.onRelease || !s.webhook) return false;
-  const r = buildProgressReport();
-  const md = progressMarkdown(r) + `\n\n:white_check_mark: *設計完了 (出図) しました* — ${entry.stamp} Rev ${entry.rev} 第 ${entry.seq} 版 / ${entry.pages} ページ / 出力 ${(entry.files || []).length} ファイル`;
-  try { await progressPostSlack(md, s.webhook); return true; } catch (e) { return false; }
-}
-
-/** 上書き保存のたびに投稿 (設定 ON のときだけ)。失敗は黙って無視する (保存の邪魔をしない) */
-function progressOnSave() {
-  const s = progressSettings();
-  if (!s.onSave || !s.webhook) return false;
-  progressPostSlack(progressMarkdown(buildProgressReport()), s.webhook).catch(() => {});
-  return true;
-}
-
 /* ── ダイアログ ── */
 UI.openProgress = () => {
   const r = buildProgressReport();
-  const s = progressSettings();
-  const row = st => `<tr><td style="font-size:16px;text-align:center">${st.ok ? "✅" : "⬜"}</td><td><b>${escXML(st.name)}</b></td>
+  const cloud = typeof Cloud !== "undefined" && Cloud.ok;
+  const row = st => `<tr style="border-top:1px solid var(--line)"><td style="padding:5px 6px;width:22px">${st.ok ? "✅" : "⬜"}</td>
+    <td style="padding:5px 6px"><b>${escXML(st.name)}</b></td>
     <td>${st.ok ? '<span class="rel-ok">完了</span>' : `<span class="rel-bad">残り ${st.left} ${escXML(st.unit)}</span>`}</td>
     <td class="rel-dim" style="font-size:11.5px">${escXML(st.note || "")}</td></tr>`;
   const body = h(`<div>
@@ -180,46 +140,31 @@ UI.openProgress = () => {
       <b>${r.done}/${r.total} ステップ完了 (${r.percent}%)</b></div>
     <table style="width:100%;border-collapse:collapse;font-size:12.5px" id="pgSteps"><tbody>${r.steps.map(row).join("")}</tbody></table>
     ${r.myTasks.length ? `<div class="prop-sect">次にやること</div><ul style="margin:4px 0 0 18px;font-size:12.5px">${r.myTasks.map(t => `<li>${escXML(t)}</li>`).join("")}</ul>` : ""}
-    <div class="prop-sect">Claude Duet 連携 (Slack 経由)</div>
-    <div class="prop-row"><label>Slack Incoming Webhook URL <span class="rp-dim">(このブラウザにだけ保存。図面ファイルには入りません)</span></label>
-      <input id="pgHook" class="mono" value="${escAttr(s.webhook)}" placeholder="https://hooks.slack.com/services/…"/></div>
-    <div class="prop-grid2">
-      <div class="prop-row"><label>Slack のチャンネル名 <span class="rp-dim">(Duet の指示文に使う)</span></label><input id="pgChan" class="mono" value="${escAttr(s.channel)}" placeholder="#電気設計-進捗"/></div>
-      <div class="prop-row"><label class="chk" style="margin-top:18px"><input type="checkbox" id="pgOnRel"${s.onRelease ? " checked" : ""}/><span>設計完了のときに自動で投稿</span></label></div>
-    </div>
-    <div class="prop-row"><label class="chk"><input type="checkbox" id="pgOnSave"${s.onSave ? " checked" : ""}/><span>上書き保存のたびに投稿 (にぎやかになるので通常は OFF)</span></label></div>
-    <div class="prop-note">Duet 側: 「新しいチャンネル」を作り、Slack コネクタで上のチャンネルを読ませ、下の指示文を貼ります。Duet が毎朝のブリーフィングに進捗を入れ、停滞を催促し、設計完了したら購買・製作・客先提出のタスクを起こします。</div>
-    ${(typeof Cloud !== "undefined" && Cloud.ok) ? `<div class="prop-sect">進捗の公開リンク (クラウド)</div>
-    <div class="prop-note" style="margin-top:0">クラウドに保存するたびに進捗も保存されます。閲覧専用リンクを発行すると、サインイン無しで最新の進捗 (JSON / Markdown) を読めます。発行済みなら「Duet の指示文をコピー」はこのリンクを毎朝読む指示になります (Slack を介さない)。</div>
+    <div class="prop-sect">Claude Duet に読ませる</div>
+    ${cloud ? `<div class="prop-note" style="margin-top:0">クラウドに保存するたびに進捗も保存されます。<b>閲覧専用リンク</b>はサインイン無しで最新の進捗 (JSON / Markdown) を返すので、
+      「Duet の指示文をコピー」で得た文を Duet に貼れば毎朝読んでまとめ・催促・設計完了後のタスク起こしをします。盤設計 (Panel Studio) とまとめて読ませるなら「案件 (Panel Studio 連携)…」から案件のリンクを発行してください。</div>
     <div class="prop-row" style="display:flex;gap:8px;align-items:center">
       <button class="btn-solid" id="pgShare" title="${App.project.cloudId ? "最新の進捗を保存してから発行します" : "先にクラウドに保存してから発行します"}">閲覧専用リンクを発行</button>
       <input id="pgShareUrl" class="mono" readonly value="${escAttr((App.project.cloudId && progressShareUrls()[App.project.cloudId]) || "")}" placeholder="発行するとここに URL が出ます (コピーされます)" style="flex:1"/>
-    </div>` : ""}
+    </div>` : `<div class="prop-note" style="margin-top:0">Duet に自動で読ませるには、社内のクラウド (https の配信) から開いてください。file:// で開いているときは「レポートをコピー」で Markdown を手で渡せます。</div>`}
   </div>`);
   const foot = h(`<div style="display:flex;gap:8px;width:100%;flex-wrap:wrap">
     <button class="btn-solid" id="pgCopyMd">レポートをコピー (Markdown)</button>
-    <button class="btn-solid" id="pgJson">JSON を保存</button>
     <button class="btn-solid" id="pgDuet">Duet の指示文をコピー</button>
+    ${cloud ? `<button class="btn-solid" id="pgJob">案件 (Panel Studio 連携)…</button>` : ""}
     <span style="flex:1"></span>
-    <button class="btn-solid" id="pgClose">閉じる</button>
-    <button class="btn-solid primary" id="pgPost">Slack に投稿</button>
+    <button class="btn-solid primary" id="pgClose">閉じる</button>
   </div>`);
   const m = UI.openModal({ title: "設計進捗", sub: "自動判定のチェックリストと Claude Duet 連携", body, foot, wide: true });
-  const save = () => {
-    const ns = { webhook: body.querySelector("#pgHook").value.trim(), channel: body.querySelector("#pgChan").value.trim(),
-      onRelease: body.querySelector("#pgOnRel").checked, onSave: body.querySelector("#pgOnSave").checked };
-    progressSaveSettings(ns);
-    return ns;
-  };
-  body.querySelectorAll("input").forEach(el => el.addEventListener("change", save));
   const copy = async (text, what) => {
     try { await navigator.clipboard.writeText(text); UI.setMsg(`${what}をコピーしました`); }
     catch (e) { downloadFile(`${what}.txt`, text, "text/plain"); UI.setMsg(`${what}をファイルに保存しました (クリップボードが使えないため)`); }
   };
-  foot.querySelector("#pgCopyMd").addEventListener("click", () => copy(progressMarkdown(r), "進捗レポート"));
-  foot.querySelector("#pgJson").addEventListener("click", () => downloadFile(`${App.project.name}_進捗.json`, JSON.stringify(r, null, 1)));
   const shareUrlNow = () => { const el = body.querySelector("#pgShareUrl"); return el ? el.value.trim() : ""; };
-  foot.querySelector("#pgDuet").addEventListener("click", () => copy(progressDuetPrompt(save().channel, shareUrlNow()), "Duet の指示文"));
+  foot.querySelector("#pgCopyMd").addEventListener("click", () => copy(progressMarkdown(r), "進捗レポート"));
+  foot.querySelector("#pgDuet").addEventListener("click", () => copy(progressDuetPrompt(shareUrlNow()), "Duet の指示文"));
+  const jobBtn = foot.querySelector("#pgJob");
+  if (jobBtn) jobBtn.addEventListener("click", () => { m.close(); UI.openJob(); });
   const shareBtn = body.querySelector("#pgShare");
   if (shareBtn) shareBtn.addEventListener("click", async () => {
     try {
@@ -231,9 +176,4 @@ UI.openProgress = () => {
     } catch (e) { alert("リンクを発行できませんでした: " + e.message); }
   });
   foot.querySelector("#pgClose").addEventListener("click", m.close);
-  foot.querySelector("#pgPost").addEventListener("click", async () => {
-    const ns = save();
-    try { await progressPostSlack(progressMarkdown(r), ns.webhook); UI.setMsg("Slack に進捗を投稿しました"); }
-    catch (e) { alert(e.message); }
-  });
 };

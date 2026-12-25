@@ -4,12 +4,10 @@
               型式なし / 端子の未紐づけ / 検図の警告 / 署名 / 出図)。手で付ける ✓ は無い。
               図面を直すと残件が減り、完了率が上がる
    ・md      : Markdown に案件名・完了率・各ステップ・次にやること・検図エラーが入る
-   ・slack   : Slack Incoming Webhook へ no-cors の POST で {text} を送る。hooks.slack.com 以外は拒否
-   ・release : 設計完了のあと (progressOnRelease) は設定 ON なら投稿、OFF なら送らない
-   ・save    : 「上書き保存のたびに投稿」ON のとき保存で投稿する
-   ・dialog  : プロジェクト › 設計進捗… で 7 行の表と Webhook 設定が出て、設定は localStorage に残る。
-              Duet の指示文は Slack チャンネル名を含む
-   ・duet    : 指示文に 7 ステップ・ブリーフィング・催促・設計完了後のタスク起こしが書いてある */
+   ・dialog  : プロジェクト › 設計進捗… で 7 行の表が出る。file:// では Slack/Webhook の欄は無く、
+              「レポートをコピー」と「Duet の指示文をコピー」だけ (クラウドの欄は https のときだけ)
+   ・duet    : 指示文に 7 ステップ・ブリーフィング・催促・設計完了後のタスク起こしが書いてあり、
+              閲覧専用リンクを毎朝 ?format=md で読む指示になる (未発行なら差し込み欄)。Slack は出てこない */
 import { chromium } from "playwright-core";
 const b = await chromium.launch({
   executablePath: process.env.CHROME || "/opt/pw-browsers/chromium-1194/chrome-linux/chrome",
@@ -22,9 +20,6 @@ await p.waitForTimeout(900);
 
 const R = await p.evaluate(async () => {
   const out = {};
-  // fetch を差し替えて Slack への送信を捕まえる
-  const sent = []; window.fetch = async (url, opt) => { sent.push({ url, mode: opt && opt.mode, body: opt && opt.body }); return { ok: true }; };
-  window.__sent = sent;
   App.project = newProject("進捗テスト"); UI.renumberPages();
   const pg = App.project.pages.find(isDrawingPage); App.pageIdx = App.project.pages.indexOf(pg); applySheet(pg);
   pg.devices.length = 0; pg.wires.length = 0;
@@ -54,55 +49,27 @@ const R = await p.evaluate(async () => {
   out.md = { title: md.includes("*電気設計 進捗* — 進捗テスト"), pct: new RegExp(`${r1.done}/${r1.total} ステップ完了 \\(${r1.percent}%\\)`).test(md),
     steps: ["回路図", "I/O 割付", "部品選定 (型式)", "端子台", "検図 (DRC)", "署名 (設計・検図)", "設計完了 (出図)"].every(n => md.includes(n)),
     next: md.includes("*次にやること*"), ver: md.includes(`ElectraCAD V${APP_VERSION}`) };
-  // ── slack ──
-  let bad = null;
-  try { await progressPostSlack("x", "https://example.com/hook"); } catch (e) { bad = e.message; }
-  await progressPostSlack("hello 進捗", "https://hooks.slack.com/services/T/B/x");
-  out.slack = { rejected: /hooks\.slack\.com/.test(bad || ""), n: sent.length, url: sent[0] && sent[0].url, mode: sent[0] && sent[0].mode,
-    body: sent[0] && JSON.parse(sent[0].body).text };
-  // ── release ──
-  progressSaveSettings({ webhook: "https://hooks.slack.com/services/T/B/y", onRelease: false, onSave: false, channel: "#電気設計-進捗" });
-  const n0 = sent.length;
-  out.release = { off: await progressOnRelease({ stamp: "2026-01-01 09:00", rev: "1", seq: 1, pages: 5, files: ["a.pdf"] }), offSent: sent.length - n0 };
-  progressSaveSettings({ webhook: "https://hooks.slack.com/services/T/B/y", onRelease: true, onSave: false, channel: "#電気設計-進捗" });
-  out.release.on = await progressOnRelease({ stamp: "2026-01-01 09:00", rev: "1", seq: 1, pages: 5, files: ["a.pdf"] });
-  out.release.onSent = sent.length - n0;
-  out.release.text = /設計完了 \(出図\) しました/.test(JSON.parse(sent[sent.length - 1].body).text) && /Rev 1 第 1 版/.test(JSON.parse(sent[sent.length - 1].body).text);
   // ── dialog ──
+  let clip = ""; navigator.clipboard.writeText = async t => { clip = t; };
   UI.openProgress();
   const rows = document.querySelectorAll("#pgSteps tr").length;
-  document.querySelector("#pgHook").value = "https://hooks.slack.com/services/T/B/z"; document.querySelector("#pgHook").dispatchEvent(new Event("change"));
-  document.querySelector("#pgChan").value = "#denki"; document.querySelector("#pgChan").dispatchEvent(new Event("change"));
-  document.querySelector("#pgOnSave").checked = true; document.querySelector("#pgOnSave").dispatchEvent(new Event("change"));
-  const saved = progressSettings();
-  const n1 = sent.length;
-  document.querySelector("#pgPost").click(); await new Promise(r => setTimeout(r, 100));
-  out.dialog = { rows, hook: saved.webhook, chan: saved.channel, onSave: saved.onSave, posted: sent.length - n1 === 1 && sent[sent.length - 1].url === "https://hooks.slack.com/services/T/B/z",
-    prompt: progressDuetPrompt(saved.channel).includes("#denki") };
+  const noSlack = !document.querySelector("#pgHook") && !document.querySelector("#pgPost") && !document.querySelector("#pgChan") && !document.querySelector("#pgJson");
+  const noCloudUi = !document.querySelector("#pgShare") && !document.querySelector("#pgJob");   // file:// なのでクラウドの欄は無い
+  document.querySelector("#pgCopyMd").click(); await new Promise(r => setTimeout(r, 50));
+  const copiedMd = clip.includes("*電気設計 進捗* — 進捗テスト");
+  document.querySelector("#pgDuet").click(); await new Promise(r => setTimeout(r, 50));
+  const copiedDuet = clip.includes("毎朝 8:30") && clip.includes("<設計進捗ダイアログで発行した閲覧専用リンク>?format=md");
   document.querySelector("#pgClose").click();
+  out.dialog = { rows, noSlack, noCloudUi, copiedMd, copiedDuet, closed: !document.querySelector("#pgSteps") };
   // ── duet ──
   const dp = progressDuetPrompt("");
-  out.duet = ["回路図", "I/O 割付", "部品選定", "端子台", "検図", "署名", "設計完了", "ブリーフィング", "催促", "購買へ部品表", "製作", "客先へ図面を提出", "#電気設計-進捗"].every(w => dp.includes(w)) && dp.includes("Slack の");
-  // 閲覧専用リンクがあるときは、Slack ではなくそのリンクを毎朝読む指示になる
-  const dl = progressDuetPrompt("#denki", "https://x.example/share/abc");
-  out.duetLink = dl.includes("https://x.example/share/abc?format=md") && dl.includes("毎朝") && !dl.includes("Slack の") && !dl.includes("#denki") && dl.includes("購買へ部品表");
-  out.menu = JSON.stringify(Object.values(UI.menus || {})).includes("設計進捗") || !!document.querySelector("#menubar");
+  out.duet = ["回路図", "I/O 割付", "部品選定", "端子台", "検図", "署名", "設計完了", "ブリーフィング", "催促", "購買へ部品表", "製作", "客先へ図面を提出"].every(w => dp.includes(w)) && !/Slack|webhook/i.test(dp);
+  // 閲覧専用リンクを渡すと、そのリンクを毎朝読む指示になる
+  const dl = progressDuetPrompt("https://x.example/share/abc");
+  out.duetLink = dl.includes("https://x.example/share/abc?format=md") && dl.includes("毎朝") && !dl.includes("<設計進捗") && dl.includes("購買へ部品表");
+  out.menu = Object.values(MENUS).flat().filter(i => i.label === "設計進捗 (Claude Duet 連携)…").length === 2;
   return out;
 });
-// ── save: 上書き保存で投稿 (設定 ON) ──
-const S = await p.evaluate(async () => {
-  const n = window.__sent.length;
-  progressSaveSettings({ webhook: "https://hooks.slack.com/services/T/B/z", onRelease: true, onSave: true, channel: "#denki" });
-  App.fileHandle = null; App.pendingHandle = null;
-  // showSaveFilePicker を潰して、ファイル保存は失敗しても投稿は走るか/走らないかを見る
-  window.showSaveFilePicker = async () => { throw new DOMException("x", "AbortError"); };
-  try { await UI.saveOver(); } catch (e) { /* 保存先なし */ }
-  const onSent = window.__sent.length - n;
-  progressSaveSettings({ webhook: "https://hooks.slack.com/services/T/B/z", onRelease: true, onSave: false, channel: "#denki" });
-  try { await UI.saveOver(); } catch (e) { /* 保存先なし */ }
-  return { onSent, offSent: window.__sent.length - n - onSent };
-});
-
 const checks = {
   noPageErrors: errs.length === 0,
   report: R.report.total === 7 && R.report.parts === 1 && R.report.terms === 1 && R.report.sign === 2 && R.report.release === false && !R.report.circuitOk && R.report.hasErr && R.report.noUndef &&
@@ -110,15 +77,13 @@ const checks = {
     R.report.defaultTyp.typ && R.report.defaultTyp.parts === 0 &&
     R.report.after.parts === 0 && R.report.after.terms === 0 && R.report.after.sign && R.report.after.circuitOk && R.report.after.more,
   md: R.md.title && R.md.pct && R.md.steps && R.md.next && R.md.ver,
-  slack: R.slack.rejected && R.slack.n === 1 && R.slack.url === "https://hooks.slack.com/services/T/B/x" && R.slack.mode === "no-cors" && R.slack.body === "hello 進捗",
-  release: R.release.off === false && R.release.offSent === 0 && R.release.on === true && R.release.onSent === 1 && R.release.text,
-  dialog: R.dialog.rows === 7 && R.dialog.hook === "https://hooks.slack.com/services/T/B/z" && R.dialog.chan === "#denki" && R.dialog.onSave && R.dialog.posted && R.dialog.prompt,
+  dialog: R.dialog.rows === 7 && R.dialog.noSlack && R.dialog.noCloudUi && R.dialog.copiedMd && R.dialog.copiedDuet && R.dialog.closed,
   duet: R.duet === true,
   duetLink: R.duetLink === true,
-  save: S.onSent === 1 && S.offSent === 0,
+  menu: R.menu === true,
 };
 const bad = Object.entries(checks).filter(([, v]) => !v);
-console.log(JSON.stringify({ checks, R, S, errs: errs.slice(0, 3) }, null, 1));
+console.log(JSON.stringify({ checks, R, errs: errs.slice(0, 3) }, null, 1));
 await b.close();
 if (bad.length) { console.error("FAIL:", bad.map(([k]) => k).join(", ")); process.exit(1); }
 console.log("progress OK");

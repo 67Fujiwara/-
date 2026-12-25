@@ -1368,6 +1368,7 @@ const MENUS = {
     { label: "線番・電線仕様の文字…", key: "", fn: () => UI.wireTextSetup() },
     { label: "端子台…", key: "", fn: () => UI.stripSetup() },
     { label: "設計進捗 (Claude Duet 連携)…", key: "", fn: () => UI.openProgress() },
+    { label: "案件 (Panel Studio 連携)…", key: "", fn: () => UI.openJob() },
     { sep: true },
     { label: "DXF取り込み (図面に作図)…", key: "", fn: () => UI.importDXF() },
     { label: "Panel Studio の図面を差し込む… (JSON / ZIP)", key: "", fn: () => UI.importPanelStudio() },
@@ -1429,6 +1430,7 @@ const MENUS = {
     { label: "設計ルールチェック (DRC)", key: "", fn: () => UI.runDRC() },
     { label: "部品表 (BOM)", key: "", fn: () => UI.showBOM() },
     { label: "設計進捗 (Claude Duet 連携)…", key: "", fn: () => UI.openProgress() },
+    { label: "案件 (Panel Studio 連携)…", key: "", fn: () => UI.openJob() },
     { label: "配線番号の自動付与", key: "", fn: () => { commit(); autoNumberWires(); UI.refresh(false); UI.setMsg("配線番号を付与しました (図番×100+連番・機器を跨ぐと区間が変わります。手動線番は保護)"); } },
     { label: "線番の編集…", key: "", fn: () => UI.editWireNumbers() },
     { label: "線番・電線仕様の自動ルール…", key: "", fn: () => UI.openAutoRules() },
@@ -3207,8 +3209,6 @@ async function restoreFileHandle() {
 /** 右上の保存ボタン / Ctrl+S: 開いた (または名前を付けて保存した) ファイルへ上書き保存 */
 UI.saveOver = async () => {
   saveLocal(); // ブラウザ保存は常に更新 (次回起動時の復元用)
-  // 設計進捗を Slack (→ Claude Duet) へ (設定「上書き保存のたびに投稿」が ON のときだけ。結果は待たない)
-  if (typeof progressOnSave === "function") progressOnSave();
   // クラウドが使えるときは上書き保存もクラウドへ: クラウドの案件 (cloudId あり) はもちろん、
   // まだどこにも保存していない図面も (ファイルを開いた/ファイルに保存した図面だけは、そのファイルへ)
   if (typeof Cloud !== "undefined" && Cloud.ok && (App.project.cloudId || (!App.fileHandle && !App.pendingHandle))) { await UI.cloudSave(); return; }

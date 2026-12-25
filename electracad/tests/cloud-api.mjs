@@ -11,8 +11,14 @@
    ・release  : 出図物を PUT (バイナリ) → 記録を POST → 一覧・取得・ファイルのダウンロード
    ・share    : 進捗と出図物の閲覧専用リンク。token で JSON / Markdown / HTML 一覧 / ファイルが読める。
                無効な token は 404。取り消すと読めない。不正なファイル名は 404
+   ・bom      : PUT の body.bom が部品表として保存され GET /api/projects/<id>/bom で読める
+   ・job      : Panel Studio (同じ D1 の ps_* 表。wrangler d1 execute で直接 seed) との案件の紐づけ。
+               相手の案件一覧・出図物 (R2 の panel-studio/ 下) が /api/peer で読め、POST /api/jobs で
+               紐づけ (同じ図面に 2 回目は更新)、案件ビューに両方の進捗と型式で突き合わせた部品表
+               (一致 / 盤に未配置 / 回路図に無い / 数量不一致 / 派生部品、全角・ハイフン違いも同じ型式)、
+               閲覧専用リンク kind=job が JSON / Markdown / CSV を返す。PUT で改名、DELETE で消える
    ・validate : 不正な id / ファイル名 (.. や /) は 400、知らない経路は 404 */
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -102,6 +108,72 @@ try {
     md: pm.status === 200 && /進捗/.test(await pm.text()) && (pm.headers.get("content-type") || "").includes("markdown"), mdAccept: (pm2.headers.get("content-type") || "").includes("markdown"),
     html: rh.status === 200 && /案件A 改/.test(rhText) && /bom\.csv/.test(rhText) && (rh.headers.get("content-type") || "").includes("html"),
     file: rf.status === 200 && /SC-N1/.test(await rf.text()), rbad: rbad.status, rhidden: rhidden.status, expired: expired.status, badExp: shBadExp, bad: bad.status, listed: listS.length >= 2, revoked: revoked.status };
+  // ── bom ──
+  const ecadBom = [{ name: "電磁接触器", model: "SC-N1", qty: 2, tags: ["-KM1", "-KM2"] }, { name: "リレー", model: "MY2N-D2 DC24", qty: 3, tags: ["-K1", "-K2", "-K3"] },
+    { name: "配線用遮断器", model: "BW32AAG-3P010", qty: 1, tags: ["-QF1"] }, { name: "端子", model: "", qty: 4, tags: ["-X1"] },
+    { name: "パワーリレー", model: "G7T-1122S", qty: 1, tags: ["-K5"] }];
+  const sb = await put("/api/projects/pjtest1", { project: proj, bom: ecadBom });
+  const gb = await J("/api/projects/pjtest1/bom");
+  R.bom = { s: sb.s, n: gb.b.bom && gb.b.bom.length === 5, by: gb.b.updated_by, missing: (await J("/api/projects/pjx/bom")).s };
+  // ── job ── (Panel Studio 側の表と R2 を直接 seed する: 同じ D1 / R2 を 2 つの Worker が使う)
+  const psProg = JSON.stringify({ project: "制御盤A", percent: 50, done: 3, total: 6, steps: [{ name: "盤サイズ", ok: true }], myTasks: ["ダクトを置く"] });
+  const psBom = JSON.stringify([{ model: "SC-N1", maker: "富士電機", name: "電磁接触器", qty: 2, unit: "個", source: "device", unitPrice: 3200, amount: 6400 },
+    { model: "ＭＹ２Ｎ－Ｄ２　ＤＣ２４", maker: "オムロン", name: "リレー", qty: 2, unit: "個", source: "device" },
+    { model: "PFP-100N", maker: "オムロン", name: "DIN レール", qty: 3, unit: "本", source: "derived", unitPrice: 500, amount: 1500 },
+    { model: "S8VK-G06024", maker: "オムロン", name: "電源", qty: 1, unit: "個", source: "device", unitPrice: 9000, amount: 9000 },
+    { model: "G7T-1122S + P7TF-05", maker: "オムロン", name: "パワーリレー (ソケット付)", qty: 1, unit: "個", source: "device", unitPrice: 800, amount: 800 }]);
+  const seed = [
+    `INSERT INTO ps_projects (id,name,model,status,owner,created_at,updated_at,updated_by,items) VALUES ('ps1','制御盤A','BOX-600','draft','ps@example.com','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z','ps@example.com',7)`,
+    `INSERT INTO ps_progress (project_id,updated_at,updated_by,json,md) VALUES ('ps1','2026-01-02T00:00:00Z','ps@example.com','${psProg.replace(/'/g, "''")}','*盤設計 進捗*')`,
+    `INSERT INTO ps_boms (project_id,updated_at,updated_by,json) VALUES ('ps1','2026-01-02T00:00:00Z','ps@example.com','${psBom.replace(/'/g, "''")}')`,
+    `INSERT INTO ps_releases (id,project_id,project_name,created_at,created_by,job_no,files) VALUES ('psrel1','ps1','制御盤A','2026-01-03T00:00:00Z','ps@example.com','J-1','["制御盤A_electracad.json","制御盤A.pdf"]')`,
+  ].join("; ");
+  const d1 = spawnSync(wr, ["d1", "execute", "db_d1", "--local", "--persist-to", state, "--command", seed], { cwd: root, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" }, encoding: "utf8" });
+  const sheet = { format: "panel-studio/electracad-sheets", version: 1, job: { jobNo: "J-1" }, panel: { id: "BOX-600", model: "BOX-600", outer: { w: 600, h: 400, d: 250 } },
+    sheets: ["cabinet_full", "cabinet_holes", "plate_full", "plate_holes"].map(id => ({ id, title: id, extent: { w: 600, h: 400 }, entities: [] })) };
+  const tmpJson = path.join(state, "sheet.json"); fs.writeFileSync(tmpJson, JSON.stringify(sheet));
+  const r2 = spawnSync(wr, ["r2", "object", "put", "electracad-files/panel-studio/releases/psrel1/制御盤A_electracad.json", "--local", "--persist-to", state, "--file", tmpJson, "--content-type", "application/json"],
+    { cwd: root, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" }, encoding: "utf8" });
+  R.seed = { d1: d1.status, r2: r2.status, err: (d1.stderr || "").slice(-300) + (r2.stderr || "").slice(-300) };
+  const peers = (await J("/api/peer/projects")).b;
+  const j1 = await post("/api/jobs", { ecad_id: "pjtest1", ps_id: "ps1", name: "案件A", job_no: "J-1" });
+  const j2 = await post("/api/jobs", { ecad_id: "pjtest1", ps_id: "ps1" });                      // 同じ図面 → 更新
+  const jl = (await J("/api/jobs?project=pjtest1")).b.jobs;
+  const jv = (await J(`/api/jobs/${j1.b.id}`)).b;
+  const bomCsv = await fetch(`${base}/api/jobs/${j1.b.id}/bom?format=csv`, { headers: AUTH });
+  const line = model => jv.bom && jv.bom.lines.find(l => l.model === model);
+  const prel = (await J("/api/peer/projects/ps1/releases")).b.releases;
+  const pfile = await J("/api/peer/releases/psrel1/files/" + encodeURIComponent("制御盤A_electracad.json"));
+  const pbom = (await J("/api/peer/projects/ps1/bom")).b;
+  const shJ = (await post("/api/shares", { kind: "job", ref: j1.b.id, days: 30 })).b;
+  const sj = await J(`/share/${shJ.token}`);
+  const sjm = await fetch(`${base}/share/${shJ.token}?format=md`); const sjmText = await sjm.text();
+  const sjc = await fetch(`${base}/share/${shJ.token}?format=csv`); const sjcText = await sjc.text();
+  const ren = await J(`/api/jobs/${j1.b.id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "案件A 改", job_no: "J-1R" }) });
+  const jv2 = (await J(`/api/jobs/${j1.b.id}`)).b;
+  await J(`/api/jobs/${j1.b.id}`, { method: "DELETE" });
+  R.job = { peers: peers.app === "panel-studio" && peers.projects.length === 1 && peers.projects[0].id === "ps1" && peers.projects[0].model === "BOX-600",
+    created: j1.s === 200 && j1.b.updated === false, updated: j2.s === 200 && j2.b.updated === true && j2.b.id === j1.b.id,
+    listed: jl.length === 1 && jl[0].ps_name === "制御盤A" && jl[0].ecad_name === "案件A 改" && jl[0].name === "案件A",
+    view: jv.kind === "job" && jv.electracad && jv.electracad.percent === 40 && jv.panel && jv.panel.percent === 50 && jv.panel.name === "制御盤A" && jv.electracad.bomLines === 5,
+    tasks: jv.myTasks && jv.myTasks.some(t => /\[盤\] ダクトを置く/.test(t)) && jv.myTasks.some(t => /盤に未配置の機器 1 品目/.test(t)) && jv.myTasks.some(t => /回路図に無い機器 1 品目/.test(t)) &&
+      jv.myTasks.some(t => /数量が合わない 1 品目/.test(t)) && jv.myTasks.some(t => /単価の無い 2 品目/.test(t)) && jv.myTasks.some(t => /型式の無い部品 1 行/.test(t)),
+    sum: jv.bom && jv.bom.summary.lines === 5 && jv.bom.summary.matched === 2 && jv.bom.summary.missingInPanel === 1 && jv.bom.summary.missingInSchematic === 1 && jv.bom.summary.qtyMismatch === 1 &&
+      jv.bom.summary.derived === 1 && jv.bom.summary.noModel === 1 && jv.bom.summary.total === 6400 + 1500 + 9000 + 800 && jv.bom.summary.hasPanel && jv.bom.summary.hasSchematic,
+    lines: line("SC-N1") && line("SC-N1").status === "一致" && line("SC-N1").amount === 6400 && line("SC-N1").maker === "富士電機" && line("SC-N1").tags.join() === "-KM1,-KM2" &&
+      line("MY2N-D2 DC24") && line("MY2N-D2 DC24").status === "数量不一致" && line("MY2N-D2 DC24").qtyEcad === 3 && line("MY2N-D2 DC24").qtyPanel === 2 && line("MY2N-D2 DC24").maker === "オムロン" &&
+      line("BW32AAG-3P010") && line("BW32AAG-3P010").status === "盤に未配置" && line("S8VK-G06024") && line("S8VK-G06024").status === "回路図に無い" && jv.bom.derived[0].model === "PFP-100N" &&
+      line("G7T-1122S") && line("G7T-1122S").status === "一致" && line("G7T-1122S").qtyPanel === 1 && line("G7T-1122S").amount === 800,   // 組み合わせ型式 (本体 + ソケット) は本体に当たる
+    pct: jv.total === 7 + 6 + 1 && jv.done === jv.electracad.done + 3 && jv.percent === Math.round(jv.done / 14 * 100) && jv.bomOk === false,
+    csv: bomCsv.status === 200 && /text\/csv/.test(bomCsv.headers.get("content-type") || "") && /型式,品名/.test(await bomCsv.text()),
+    prel: prel && prel.length === 1 && prel[0].files.includes("制御盤A_electracad.json"), pfile: pfile.s === 200 && pfile.b.format === "panel-studio/electracad-sheets" && pfile.b.sheets.length === 4,
+    pfileHidden: (await J("/api/peer/releases/psrel1/files/" + encodeURIComponent("制御盤A.dxf"))).s === 404, pbom: pbom.app === "panel-studio" && pbom.bom.length === 5,
+    share: sj.s === 200 && sj.b.kind === "job" && sj.b.panel.percent === 50 && sj.b.bom.summary.matched === 2 && /案件 進捗/.test(sj.b.md),
+    shareMd: sjm.status === 200 && /markdown/.test(sjm.headers.get("content-type") || "") && /\*案件 進捗\* — 案件A \(J-1\)/.test(sjmText) && /盤に未配置: BW32AAG-3P010×1/.test(sjmText) && /回路図に無い 1/.test(sjmText) && /次にやること/.test(sjmText),
+    shareCsv: sjc.status === 200 && /^\ufeff?型式,/.test(sjcText) && /"SC-N1","電磁接触器","富士電機",2,"個",3200,6400,2,2,"一致","-KM1 -KM2"/.test(sjcText.replace(/"(\d+)"/g, "$1")) && /派生部品 \(盤\)/.test(sjcText),
+    renamed: ren.s === 200 && jv2.name === "案件A 改" && jv2.job_no === "J-1R", deleted: (await J(`/api/jobs/${j1.b.id}`)).s === 404,
+    badPost: (await post("/api/jobs", { name: "x" })).s === 400 && (await post("/api/jobs", { ecad_id: "bad id" })).s === 400, noJob: (await J("/api/jobs/nope")).s === 404,
+    noPeerBom: (await J("/api/peer/projects/nope/bom")).s === 404 };
   // ── validate ──
   R.validate = { badId: (await put("/api/projects/bad%20id", { project: proj })).s, noProj: (await put("/api/projects/pjx", { nope: 1 })).s,
     badFile: (await J("/api/releases/rel1/files/" + encodeURIComponent("a/b"), { method: "PUT", body: "x" })).s,
@@ -124,6 +196,9 @@ const checks = {
     R.release.bytes && /pdf/.test(R.release.type) && R.release.all && R.release.one === "2",
   share: R.share.url && R.share.tokenLen === 48 && R.share.pj && R.share.md && R.share.mdAccept && R.share.html && R.share.file && R.share.rbad === 404 &&
     R.share.rhidden === 404 && R.share.expired === 410 && R.share.badExp === 400 && R.share.bad === 404 && R.share.listed && R.share.revoked === 404,
+  bom: R.bom.s === 200 && R.bom.n === true && R.bom.by === "tester@example.com" && R.bom.missing === 404,
+  seed: R.seed.d1 === 0 && R.seed.r2 === 0,
+  job: Object.values(R.job).every(v => v === true),
   validate: R.validate.badId === 400 && R.validate.noProj === 400 && R.validate.badFile === 400 && R.validate.unknown === 404 && R.validate.badShare === 400,
 };
 const bad = Object.entries(checks).filter(([, v]) => !v);
