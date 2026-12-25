@@ -1,0 +1,10 @@
+// Cloudflare Workers で静的ファイルとして配信する設定 (ビルド不要)。
+// Cloudflare の「Workers & Pages」が main への push ごとに `npx wrangler deploy` を実行する。
+{
+  "name": "claude-auto-cad-web-eplan-5egjjk",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": ".",
+    "not_found_handling": "404-page"
+  }
+}
