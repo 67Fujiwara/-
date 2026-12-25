@@ -1363,6 +1363,7 @@ const MENUS = {
     { label: "図枠・表題欄の設定…", key: "", fn: () => UI.sheetSetup() },
     { label: "線番・電線仕様の文字…", key: "", fn: () => UI.wireTextSetup() },
     { label: "端子台…", key: "", fn: () => UI.stripSetup() },
+    { label: "設計進捗 (Claude Duet 連携)…", key: "", fn: () => UI.openProgress() },
     { sep: true },
     { label: "DXF取り込み (図面に作図)…", key: "", fn: () => UI.importDXF() },
     { label: "Panel Studio の図面を差し込む… (JSON / ZIP)", key: "", fn: () => UI.importPanelStudio() },
@@ -3201,6 +3202,8 @@ async function restoreFileHandle() {
 /** 右上の保存ボタン / Ctrl+S: 開いた (または名前を付けて保存した) ファイルへ上書き保存 */
 UI.saveOver = async () => {
   saveLocal(); // ブラウザ保存は常に更新 (次回起動時の復元用)
+  // 設計進捗を Slack (→ Claude Duet) へ (設定「上書き保存のたびに投稿」が ON のときだけ。結果は待たない)
+  if (typeof progressOnSave === "function") progressOnSave();
   // 前回の保存先が残っていれば、ユーザー操作の流れで書き込み権限を再取得する
   if (!App.fileHandle && App.pendingHandle) {
     try {
