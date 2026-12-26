@@ -19,6 +19,13 @@
               「盤図を取り込む」が相手の最新の設計完了から _electracad.json を取って 4 ページ差し込む、
               「案件の閲覧専用リンクを発行」は保存 → POST /api/shares kind=job、Duet の指示文にその URL、
               「紐づけを解除」で DELETE
+   ・shared  : 共通セット (自作シンボル・棚・分類) — 検出のあと GET ×3。こちらにも自作記号があり版を知らないので
+              併合して PUT (base は向こうの版)。棚は空なので丸ごと降りる (パレットにも出る)。記号を足すと上げ待ち →
+              合わせると版を添えて PUT。別の PC が先に更新 (409) → 降ろして併合して出し直す。版を知っていて触って
+              いなければ向こうの更新で置き換わる。PUT の直前に別の PC が置いた (409) ときはその場で降ろして併合し
+              出し直す。棚の追加・分類の入れ替えも上げ待ちになる
+   ・saveAll : 「クラウドの図面」の「まとめてクラウドに保存 (未保存 N 件)」— 作業中 (クラウド未保存)・設計完了履歴・
+              今の図面 (作業中に入っていない) を PUT し、cloudId を付けて覚える。クラウド保存済みの作業中は印だけ。2 回目は 0 件
    ・menu    : ファイルメニューに 3 項目がある */
 import { chromium } from "playwright-core";
 const b = await chromium.launch({
@@ -49,10 +56,11 @@ const R = await p.evaluate(async () => {
       summary: { lines: 2, matched: 1, missingInPanel: 1, missingInSchematic: 0, qtyMismatch: 0, noPrice: 1, noModel: 0, derived: 1, total: 4000, hasPanel: true, hasSchematic: true } },
     myTasks: ["[電気] 型式を入れる", "[盤] 回路図にあって盤に未配置の機器 1 品目を配置する"] });
   const calls = [];
+  const wait = ms => new Promise(r => setTimeout(r, ms));
   window.fetch = async (url, opt = {}) => {
     const u = String(url).replace(/^https?:\/\/[^/]+/, "");
     const m = opt.method || "GET";
-    calls.push({ u, m, body: opt.body });
+    calls.push({ u, m, body: opt.body, headers: opt.headers || {} });
     const ok = (j, status = 200) => ({ ok: status < 400, status, json: async () => j, text: async () => JSON.stringify(j), clone() { return this; } });
     let mm;
     if (u === "/api/me") return ok({ email: "me@example.com", cloud: true });
@@ -79,11 +87,89 @@ const R = await p.evaluate(async () => {
       if (m === "DELETE") { store.jobs.splice(store.jobs.indexOf(j), 1); return ok({ ok: true }); }
     }
     if (u === "/api/shares" && m === "POST") { const body = JSON.parse(opt.body); const token = "t".repeat(48); store.shares.push(body); return ok({ ok: true, token, url: "https://x.example/share/" + token }); }
+    if ((mm = /^\/api\/shared\/([a-zA-Z]+)$/.exec(u))) {
+      const row = store.shared[mm[1]];
+      if (m === "GET") {
+        if (!row) return ok({ error: "共通セットはまだありません" }, 404);
+        return { ok: true, status: 200, json: async () => JSON.parse(row.body), text: async () => row.body, headers: { get: k2 => ({ "x-shared-ver": row.ver, "x-shared-updated-at": "2026-03-04T05:06:07.000Z", "x-shared-updated-by": row.by })[k2] || null } };
+      }
+      if (m === "PUT") {
+        const base = (opt.headers || {})["x-shared-base"] || "";
+        if (store.bumpOnPut) { store.shared[mm[1]] = store.bumpOnPut; store.bumpOnPut = null; return ok({ error: "競合", ver: store.shared[mm[1]].ver }, 409); }   // 直前に別の PC が置いた
+        if (row && base !== "*" && base !== row.ver) return ok({ error: "競合", ver: row.ver }, 409);
+        const ver = "v" + (++store.sharedN);
+        store.shared[mm[1]] = { ver, body: opt.body, by: "me@example.com" };
+        return ok({ ok: true, key: mm[1], ver, updated_at: "2026-03-04T06:00:00.000Z", updated_by: "me@example.com", size: opt.body.length });
+      }
+    }
     return ok({ error: "nf" }, 404);
   };
+  store.shared = {}; store.sharedN = 0;
+  // 起動時の同期で降りてくる共通セット (別の PC が置いたもの)
+  const remoteSym = { id: "sh_remote", name: "別の PC の自作記号", cat: "input", w: 10, h: 10, bounds: [-2, -2, 14, 14], body: "<rect x='0' y='0' width='10' height='10'/>", pins: [], imported: true };
+  store.shared.symbols = { ver: "seed1", body: JSON.stringify([remoteSym]), by: "other@example.com" };
+  store.shared.userCats = { ver: "seed2", body: JSON.stringify({ u_remote: { name: "別の PC の棚", color: "#123456" } }), by: "other@example.com" };
+  // こちらには自作記号が 1 つある (空ではない。版も知らない → 併合して出し直す)
+  const mineSym = { id: "sh_mine", name: "こちらの自作記号", cat: "input", w: 10, h: 10, bounds: [-2, -2, 14, 14], body: "<rect x='0' y='0' width='10' height='10'/>", pins: [], imported: true };
+  DB_SYMBOLS.push(mineSym); SYMBOLS_BY_ID[mineSym.id] = mineSym; saveImportedSymbols();
+  ["symbols", "userCats", "symCats"].forEach(k2 => localStorage.removeItem("electracad.shared." + k2));
   // ── detect ──
   Cloud.checked = false; Cloud.ok = false;
   out.detect = { file: await cloudDetect(false), ok: await cloudDetect(true), email: Cloud.email, badge: document.querySelector("#cloudBadge").style.display !== "none" };
+  // ── shared (共通セット) ── 検出のあと自動で合わせる
+  await wait(300);
+  const sharedCalls = calls.filter(c => /\/api\/shared\//.test(c.u)).map(c => `${c.m} ${c.u.replace("/api/shared/", "")}`);
+  const symPut = calls.find(c => c.m === "PUT" && c.u === "/api/shared/symbols");
+  const symPutIds = symPut ? JSON.parse(symPut.body).map(x => x.id).sort().join(",") : "";
+  out.shared = { gets: sharedCalls.filter(x => x.startsWith("GET")).sort().join("|"), puts: sharedCalls.filter(x => x.startsWith("PUT")).sort().join("|"),
+    merged: !!SYMBOLS_BY_ID.sh_remote && !!SYMBOLS_BY_ID.sh_mine && symPutIds === "sh_mine,sh_remote",
+    base: (symPut && symPut.headers && symPut.headers["x-shared-base"]) || "", pulledCat: !!USER_CATS.u_remote && USER_CATS.u_remote.name === "別の PC の棚",
+    catMeta: JSON.parse(localStorage.getItem("electracad.shared.userCats") || "{}"), symMeta: JSON.parse(localStorage.getItem("electracad.shared.symbols") || "{}"),
+    stored: JSON.parse(localStorage.getItem("electracad.importedSyms") || "[]").map(x => x.id).sort().join(","), status: sharedStatusText(), badge: document.querySelector("#cloudBadge").title.includes("共通セット"),
+    inPalette: !!document.querySelector("#symTree") && document.querySelector("#symTree").textContent.includes("別の PC の自作記号") };
+  // こちらで記号を足す → 上げ待ち → (20 秒の代わりに) いま合わせる → 版を添えて PUT
+  const sym2 = { ...mineSym, id: "sh_mine2", name: "あとで足した記号" };
+  DB_SYMBOLS.push(sym2); SYMBOLS_BY_ID[sym2.id] = sym2; saveImportedSymbols();
+  out.shared.touched = { dirty: JSON.parse(localStorage.getItem("electracad.shared.symbols") || "{}").dirty === true, pending: Shared.pending === true, timer: !!Shared.timer, status: sharedStatusText() };
+  clearTimeout(Shared.timer); Shared.timer = null;
+  const putsBeforeShared = calls.filter(c => c.m === "PUT" && c.u === "/api/shared/symbols").length;
+  await sharedSyncAll();
+  const symPut2 = calls.filter(c => c.m === "PUT" && c.u === "/api/shared/symbols").pop() || { headers: {}, body: "[]" };
+  const symMetaNow = () => JSON.parse(localStorage.getItem("electracad.shared.symbols") || "{}");
+  out.shared.pushed = { n: calls.filter(c => c.m === "PUT" && c.u === "/api/shared/symbols").length - putsBeforeShared, base: symPut2.headers["x-shared-base"] === out.shared.symMeta.ver,
+    ids: JSON.parse(symPut2.body).map(x => x.id).sort().join(","), dirty: symMetaNow().dirty, pending: Shared.pending, ver: symMetaNow().ver === store.shared.symbols.ver };
+  // 別の PC が先に更新 (409) → 降ろして併合して出し直す。当てた変更は「自分の変更」にならない
+  store.shared.symbols = { ver: "other9", body: JSON.stringify([remoteSym, { ...remoteSym, id: "sh_third", name: "3 台目の記号" }]), by: "other@example.com" };
+  const sym3 = { ...mineSym, id: "sh_mine3", name: "競合中に足した記号" };
+  DB_SYMBOLS.push(sym3); SYMBOLS_BY_ID[sym3.id] = sym3; saveImportedSymbols(); clearTimeout(Shared.timer); Shared.timer = null;
+  const n409Before = calls.filter(c => c.m === "PUT" && c.u === "/api/shared/symbols").length;
+  await sharedSyncAll();
+  const after409 = calls.filter(c => c.m === "PUT" && c.u === "/api/shared/symbols").slice(n409Before);
+  out.shared.conflict = { puts: after409.length, bases: after409.map(c => c.headers["x-shared-base"]).join(","), hasThird: !!SYMBOLS_BY_ID.sh_third && !!SYMBOLS_BY_ID.sh_mine3 && !!SYMBOLS_BY_ID.sh_mine,
+    serverIds: JSON.parse(store.shared.symbols.body).map(x => x.id).sort().join(","), dirty: symMetaNow().dirty, timerAfter: !!Shared.timer };
+  // 版を知っていて触っていない → 向こうの更新で置き換わる (向こうで消した記号はこちらからも消える)
+  store.shared.symbols = { ver: "other10", body: JSON.stringify([remoteSym]), by: "other@example.com" };
+  await sharedSyncAll();
+  out.shared.replaced = { onlyRemote: !!SYMBOLS_BY_ID.sh_remote && !SYMBOLS_BY_ID.sh_mine && !SYMBOLS_BY_ID.sh_mine3 && !SYMBOLS_BY_ID.sh_third, stored: JSON.parse(localStorage.getItem("electracad.importedSyms") || "[]").map(x => x.id).join(","),
+    noPut: calls.filter(c => c.m === "PUT" && c.u === "/api/shared/symbols").length === n409Before + after409.length };
+  // PUT の直前に別の PC が置いた (サーバーが 409 を返す) → その場で降ろして併合し、もらった版で出し直す
+  const sym4 = { ...mineSym, id: "sh_mine4", name: "409 のあとに残る記号" };
+  DB_SYMBOLS.push(sym4); SYMBOLS_BY_ID[sym4.id] = sym4; saveImportedSymbols(); clearTimeout(Shared.timer); Shared.timer = null;
+  store.bumpOnPut = { ver: "other11", body: JSON.stringify([remoteSym, { ...remoteSym, id: "sh_fourth", name: "4 台目の記号" }]), by: "other@example.com" };
+  const nBumpBefore = calls.filter(c => c.m === "PUT" && c.u === "/api/shared/symbols").length;
+  await sharedSyncAll();
+  const bumpPuts = calls.filter(c => c.m === "PUT" && c.u === "/api/shared/symbols").slice(nBumpBefore);
+  out.shared.retry = { puts: bumpPuts.length, bases: bumpPuts.map(c => c.headers["x-shared-base"]).join(","), hasBoth: !!SYMBOLS_BY_ID.sh_fourth && !!SYMBOLS_BY_ID.sh_mine4,
+    serverIds: JSON.parse(store.shared.symbols.body).map(x => x.id).sort().join(","), dirty: symMetaNow().dirty, error: Shared.error };
+  // 棚の操作は userCats / symCats を上げ待ちにする
+  const catId = addUserCat("テスト棚");
+  out.shared.catTouched = JSON.parse(localStorage.getItem("electracad.shared.userCats")).dirty === true;
+  setSymCat("coil", catId);
+  out.shared.symCatTouched = JSON.parse(localStorage.getItem("electracad.shared.symCats") || "{}").dirty === true;
+  clearTimeout(Shared.timer); Shared.timer = null;
+  await sharedSyncAll();
+  out.shared.catsPushed = !!store.shared.symCats && JSON.parse(store.shared.symCats.body).coil === catId && (JSON.parse(store.shared.userCats.body)[catId] || {}).name === "テスト棚";
+  deleteUserCat(catId); clearTimeout(Shared.timer); Shared.timer = null; await sharedSyncAll();
   // ── save ──
   App.project = newProject("クラウド案件"); UI.renumberPages();
   const pg = App.project.pages.find(isDrawingPage); App.pageIdx = App.project.pages.indexOf(pg); applySheet(pg);
@@ -175,7 +261,6 @@ const R = await p.evaluate(async () => {
     noDash: !!bomBody && bomBody.every(l => l.model !== "—"), fromBuild: !!bomBody && bomBody.length === buildBOM().length };
   // ── job ──
   App.project.cloudId = "other";
-  const wait = ms => new Promise(r => setTimeout(r, ms));
   await UI.openJob(); await wait(100);
   out.job = { unlinked: !!document.querySelector("#jbPeer") && !document.querySelector("#jbBom"), peer: document.querySelector("#jbPeer option") && document.querySelector("#jbPeer option").value === "ps9",
     peerText: /制御盤X \(BOX-9\)/.test(document.querySelector("#jbPeer option").textContent) };
@@ -223,6 +308,43 @@ const R = await p.evaluate(async () => {
   document.querySelector("#jbUnlink").click(); await wait(300);
   out.job.unlinkedAgain = store.jobs.length === 0 && !!document.querySelector("#jbPeer");
   document.querySelector("#jbClose").click();
+  // ── saveAll (まとめてクラウドに保存) ──
+  // 設計完了履歴 1 件 (出図は現在の作業中枠を外すので先に) → 作業中 1 件 (クラウド未保存) → 作業中 1 件 (クラウド保存済みの図面) → 今の図面 (作業中にも入っていない)
+  App.project = newProject("履歴の案件R"); UI.renumberPages();
+  addDevice(App.project.pages.find(isDrawingPage), "coil", 120, 100, { tag: "-K2" });
+  Cloud.ok = false;   // file:// 時代に出図した履歴 (クラウドの記録が無い) を作る
+  await UI.runRelease({ dxf: false, pdfIn: false, pdfCus: false, json: true, pack: "zip", dpi: 150, note: "", rev: "3", by: "", errs: 0, warns: 0, devs: 1, wires: 0, seq: 1 });
+  Cloud.ok = true;
+  await wait(300);
+  const relEntry = relList()[0];
+  App.project = newProject("作業中の案件W"); UI.renumberPages();
+  addDevice(App.project.pages.find(isDrawingPage), "coil", 100, 100, { tag: "-K1" });
+  const wipA = await UI.wipSave({ asNew: true });
+  App.project = newProject("クラウド保存済みの作業中X"); UI.renumberPages();
+  addDevice(App.project.pages.find(isDrawingPage), "coil", 100, 100, { tag: "-K5" });
+  await UI.cloudSave(); const xId = App.project.cloudId;
+  const wipX = await UI.wipSave({ asNew: true });
+  App.project = newProject("今の図面D"); UI.renumberPages(); wipSetCurrent("");
+  addDevice(App.project.pages.find(isDrawingPage), "coil", 140, 100, { tag: "-K3" });
+  const pend0 = cloudSaveAllPending();
+  await UI.cloudOpen(); await wait(200);
+  const saBtn = document.querySelector("#cpSaveAll");
+  out.saveAll = { pend: pend0, btn: saBtn && saBtn.textContent, relHadNoCloud: relEntry && !relEntry.cloudId, sharedLine: (document.querySelector("#cpSharedText") || {}).textContent };
+  const putsBeforeAll = calls.filter(c => c.m === "PUT" && /^\/api\/projects\/[^/]+$/.test(c.u)).length;
+  window.confirm = () => true;
+  saBtn.click(); await wait(800);
+  const allPuts = calls.filter(c => c.m === "PUT" && /^\/api\/projects\/[^/]+$/.test(c.u)).slice(putsBeforeAll).map(c => JSON.parse(c.body));
+  const wl = wipList(), rl = relList();
+  out.saveAll.after = { puts: allPuts.length, notes: allPuts.map(b => b.note).sort().join("|"), names: allPuts.map(b => b.project.name).sort().join("|"),
+    wipA: (wl.find(r => r.id === wipA) || {}).cloudId, wipX: (wl.find(r => r.id === wipX) || {}).cloudId === xId, wipD: wl.some(r => r.project === "今の図面D" && r.cloudId),
+    rel: (rl.find(r => r.id === relEntry.id) || {}).cloudId, deskId: App.project.cloudId, note: document.querySelector("#cpSaveAllNote").textContent, btn: document.querySelector("#cpSaveAll").textContent,
+    disabled: document.querySelector("#cpSaveAll").disabled, pend: cloudSaveAllPending().total, stored: Object.keys(store.projects).length,
+    snapHasCloud: (sn => (typeof sn === "string" ? JSON.parse(sn) : sn).cloudId)(await relGetSnapshot(wipA)) === (wl.find(r => r.id === wipA) || {}).cloudId };
+  // 2 回目は何も送らない
+  const putsBefore2 = calls.filter(c => c.m === "PUT" && /^\/api\/projects\/[^/]+$/.test(c.u)).length;
+  const r2 = await cloudSaveAll();
+  out.saveAll.again = { r: r2, puts: calls.filter(c => c.m === "PUT" && /^\/api\/projects\/[^/]+$/.test(c.u)).length - putsBefore2 };
+  document.querySelector("#cpClose").click();
   // ── menu ──
   const labels = Object.values(MENUS).flat().map(i => i.label || "");
   out.menu = ["クラウドから開く…", "クラウドに保存", "別の案件としてクラウドに保存", "案件 (Panel Studio 連携)…"].every(t => labels.includes(t)) && labels.filter(l => l === "案件 (Panel Studio 連携)…").length === 2;
@@ -245,6 +367,22 @@ const checks = {
     R.job.lite.pages === 2 && R.job.lite.delta === -2 && R.job.lite.ids === "cabinet_full,plate_full" && R.job.lite.names === "cabinet_full lite,plate_full lite" && R.job.lite.onlySheets && R.job.lite.closed && R.job.share.kind === "job" && R.job.share.ref === "jobA" && R.job.share.n === 1 && R.job.share.savedFirst &&
     /\/share\/t{48}$/.test(R.job.share.url) && R.job.share.copied && R.job.duet && R.job.remembered && R.job.unlinkedAgain,
   menu: R.menu === true,
+  shared: R.shared.gets === "GET symCats|GET symbols|GET userCats" && R.shared.puts === "PUT symbols" && R.shared.merged && R.shared.base === "seed1" && R.shared.pulledCat &&
+    R.shared.catMeta.ver === "seed2" && R.shared.catMeta.dirty === false && R.shared.symMeta.ver === "v1" && R.shared.symMeta.dirty === false && R.shared.stored === "sh_mine,sh_remote" &&
+    /同期済み/.test(R.shared.status) && R.shared.badge && R.shared.inPalette &&
+    R.shared.touched.dirty && R.shared.touched.pending && R.shared.touched.timer && /上げ待ち/.test(R.shared.touched.status) &&
+    R.shared.pushed.n === 1 && R.shared.pushed.base && R.shared.pushed.ids === "sh_mine,sh_mine2,sh_remote" && R.shared.pushed.dirty === false && R.shared.pushed.pending === false && R.shared.pushed.ver &&
+    R.shared.conflict.puts === 1 && R.shared.conflict.bases === "other9" && R.shared.conflict.hasThird && R.shared.conflict.serverIds === "sh_mine,sh_mine2,sh_mine3,sh_remote,sh_third" && R.shared.conflict.dirty === false && !R.shared.conflict.timerAfter &&
+    R.shared.replaced.onlyRemote && R.shared.replaced.stored === "sh_remote" && R.shared.replaced.noPut &&
+    R.shared.retry.puts === 2 && R.shared.retry.bases === "other10,other11" && R.shared.retry.hasBoth &&
+    R.shared.retry.serverIds === "sh_fourth,sh_mine4,sh_remote" && R.shared.retry.dirty === false && !R.shared.retry.error &&
+    R.shared.catTouched && R.shared.symCatTouched && R.shared.catsPushed,
+  saveAll: R.saveAll.pend.wip === 2 && R.saveAll.pend.rel === 1 && R.saveAll.pend.desk === 1 && R.saveAll.pend.total === 4 && /未保存 4 件/.test(R.saveAll.btn) && R.saveAll.relHadNoCloud && /同期済み/.test(R.saveAll.sharedLine) &&
+    R.saveAll.after.puts === 3 && R.saveAll.after.notes === "まとめて保存 (作業中: 今の図面D)|まとめて保存 (作業中: 作業中の案件W)|まとめて保存 (設計完了 rev3 " + R.saveAll.after.notes.split("rev3 ")[1] &&
+    /^まとめて保存 \(設計完了 rev3 \d{4}-\d{2}-\d{2} \d{2}:\d{2}: 履歴の案件R\)$/.test(R.saveAll.after.notes.split("|")[2]) && R.saveAll.after.names === "今の図面D|作業中の案件W|履歴の案件R" &&
+    /^pj/.test(R.saveAll.after.wipA || "") && R.saveAll.after.wipX && R.saveAll.after.wipD && /^pj/.test(R.saveAll.after.rel || "") && /^pj/.test(R.saveAll.after.deskId || "") &&
+    /作業中 2 件・設計完了履歴 1 件を置きました \(置いてあった 1 件はそのまま\)/.test(R.saveAll.after.note) && /未保存 0 件/.test(R.saveAll.after.btn) && R.saveAll.after.disabled && R.saveAll.after.pend === 0 &&
+    R.saveAll.after.snapHasCloud && R.saveAll.again.r.wip === 0 && R.saveAll.again.r.releases === 0 && R.saveAll.again.r.skipped === 4 && R.saveAll.again.puts === 0,
 };
 const bad = Object.entries(checks).filter(([, v]) => !v);
 console.log(JSON.stringify({ checks, R, errs: errs.slice(0, 3) }, null, 1));

@@ -2420,6 +2420,7 @@ function saveImportedSymbols() {
   try {
     const imported = DB_SYMBOLS.filter(s => s.imported);
     localStorage.setItem("electracad.importedSyms", JSON.stringify(imported));
+    if (typeof sharedTouch === "function") sharedTouch("symbols");   // 共通セット (クラウド) へも 20 秒後に上げる
   } catch (e) {
     /* 容量超過など。黙って失われると「次に開いたらパレットから消えた」に
        なるので、一度だけ知らせる (図面に置いた記号は図面へ埋め込まれる) */

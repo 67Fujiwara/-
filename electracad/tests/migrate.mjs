@@ -11,6 +11,9 @@
    ・reject  : format / version が違うファイルは断る
    ・ui      : プロジェクトメニューに項目があり、ダイアログに件数が出て、「書き出す」でファイルが落ちる */
 import { chromium } from "playwright-core";
+import fs from "fs";
+// 書き出しに入る appVersion は js/engine.js の APP_VERSION と同じ (版を上げるたびにここを直さない)
+const APP_VERSION_EXPECTED = +(/const APP_VERSION = (\d+);/.exec(fs.readFileSync(new URL("../js/engine.js", import.meta.url), "utf8")) || [])[1];
 const b = await chromium.launch({
   executablePath: process.env.CHROME || "/opt/pw-browsers/chromium-1194/chrome-linux/chrome",
   args: ["--no-sandbox"],
@@ -172,7 +175,7 @@ R.download = await p.evaluate(async () => {
 
 const checks = {
   noPageErrors: errs.length === 0,
-  collect: R.src.format === "electracad/browser-data" && R.src.from === "file" && R.src.appVersion === 265 &&
+  collect: R.src.format === "electracad/browser-data" && R.src.from === "file" && R.src.appVersion === APP_VERSION_EXPECTED &&
     R.src.counts.symbols === 1 && R.src.counts.releases === 1 && R.src.counts.wips === 1 && R.src.counts.project === true && R.src.counts.projectName === "いまの図面C" &&
     R.src.keys.includes("electracad.importedSyms") && R.src.keys.includes("electracad.releases") && R.src.keys.includes("electracad.wip.list") &&
     R.src.keys.includes("electracad.zoomStep") && R.src.keys.includes("ecad.progressShares") &&

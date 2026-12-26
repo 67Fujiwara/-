@@ -21,6 +21,7 @@ async function cloudDetect(force) {
     Cloud.ok = !!j.cloud; Cloud.email = j.email || "";
   } catch (e) { Cloud.ok = false; Cloud.email = ""; }
   if (typeof UI !== "undefined" && UI.updateCloudBadge) UI.updateCloudBadge();
+  if (Cloud.ok && typeof sharedStart === "function") sharedStart();   // 共通セット (自作シンボル・棚) を合わせる (待たない)
   return Cloud.ok;
 }
 async function cloudFetch(path, opt = {}) {
@@ -174,7 +175,7 @@ UI.updateCloudBadge = () => {
   const el = document.getElementById("cloudBadge");
   if (!el) return;
   el.style.display = Cloud.ok ? "" : "none";
-  el.title = Cloud.ok ? `クラウド保存が使えます (${Cloud.email})` : "";
+  el.title = Cloud.ok ? `クラウド保存が使えます (${Cloud.email})${typeof sharedStatusText === "function" && sharedStatusText() ? `\n共通セット (自作シンボル・棚): ${sharedStatusText()}` : ""}` : "";
 };
 UI.cloudSave = async (opts) => {
   try { await cloudSave(opts); } catch (e) { alert("クラウドへの保存に失敗しました: " + e.message); }
@@ -186,6 +187,7 @@ UI.cloudOpen = async () => {
   const fmt = t => (t || "").slice(0, 16).replace("T", " ");
   const body = h(`<div>
     <div class="prop-note" style="margin-top:0">クラウド (社内) に保存した図面です。開くと今の図面は「作業中」へ退避します。サインイン: <b>${escXML(Cloud.email)}</b></div>
+    <div class="prop-note" id="cpShared" title="社内で 1 セットの自作シンボル・パレットの棚・記号の分類をクラウドと合わせます。どのブラウザで開いても同じものが降りてきて、変えればみんなに届きます (変更が止まって 20 秒で上げる)。クリックでいま合わせる" style="cursor:pointer">共通セット (自作シンボル・棚): <span id="cpSharedText">${escXML(sharedStatusText())}</span></div>
     <div class="rel-head" style="grid-template-columns:1fr 120px 150px 160px 150px"><span>案件</span><span>図番 / 版</span><span>規模</span><span>最終更新</span><span>操作</span></div>
     <div class="rel-rows" id="cpRows">${list.length ? list.map(r => `
       <div class="rel-row" style="grid-template-columns:1fr 120px 150px 160px 150px" data-id="${r.id}">
@@ -196,9 +198,26 @@ UI.cloudOpen = async () => {
         <span class="rel-act"><button class="btn-solid cp-open" data-id="${r.id}">開く</button><button class="btn-solid cp-del" data-id="${r.id}">削除</button></span>
       </div>`).join("") : '<div class="se-empty" style="padding:24px">まだクラウドに保存した図面はありません — 「ファイル › クラウドに保存」で保存できます</div>'}</div>
   </div>`);
-  const foot = h(`<div style="display:flex;gap:10px;width:100%"><span style="flex:1"></span><button class="btn-solid" id="cpClose">閉じる</button></div>`);
+  const pend = cloudSaveAllPending();
+  const foot = h(`<div style="display:flex;gap:10px;width:100%;align-items:center">
+    <button class="btn-solid" id="cpSaveAll" ${pend.total ? "" : "disabled"} title="ブラウザの中の作業中の図面・設計完了履歴のうち、まだクラウドに無いものを全部クラウドに置く。引っ越しで持ってきた過去の図面を、ブラウザが消えても残る場所へ">まとめてクラウドに保存 (未保存 ${pend.total} 件)</button>
+    <span class="rel-dim" id="cpSaveAllNote" style="flex:1;font-size:11.5px"></span><button class="btn-solid" id="cpClose">閉じる</button></div>`);
   const m = UI.openModal({ title: "クラウドの図面", sub: "社内のクラウド (Cloudflare D1 / R2) に保存した案件", body, foot, wide: true });
   foot.querySelector("#cpClose").addEventListener("click", m.close);
+  body.querySelector("#cpShared").addEventListener("click", async () => {
+    await sharedSyncAll();
+    const t = body.querySelector("#cpSharedText"); if (t) t.textContent = sharedStatusText();
+  });
+  foot.querySelector("#cpSaveAll").addEventListener("click", async () => {
+    const btn = foot.querySelector("#cpSaveAll"); btn.disabled = true; btn.textContent = "置いています…";
+    const r = await UI.cloudSaveAll();
+    if (!r) { const p2 = cloudSaveAllPending(); btn.disabled = !p2.total; btn.textContent = `まとめてクラウドに保存 (未保存 ${p2.total} 件)`; return; }
+    foot.querySelector("#cpSaveAllNote").textContent = `作業中 ${r.wip} 件・設計完了履歴 ${r.releases} 件を置きました${r.skipped ? ` (置いてあった ${r.skipped} 件はそのまま)` : ""}${r.errors.length ? ` — ${r.errors.length} 件は置けませんでした: ${r.errors[0]}` : ""}`;
+    const p2 = cloudSaveAllPending(); btn.textContent = `まとめてクラウドに保存 (未保存 ${p2.total} 件)`; btn.disabled = !p2.total;
+    try { list = (await cloudJSON("/api/projects")).projects || []; } catch (e) { /* 一覧の更新だけ失敗 */ }
+    const rows = body.querySelector("#cpRows");
+    if (rows) rows.innerHTML = list.map(r2 => `<div class="rel-row" style="grid-template-columns:1fr 120px 150px 160px 150px"><span><b>${escXML(r2.name)}</b></span><span class="mono">${escXML(r2.dwg_no || "—")}</span><span class="rel-dim">${r2.pages} ページ</span><span class="rel-dim mono" style="font-size:11px">${fmt(r2.updated_at)}</span><span class="rel-dim">開き直すと操作できます</span></div>`).join("");
+  });
   body.querySelectorAll(".cp-open").forEach(b => b.addEventListener("click", async () => {
     try { await cloudOpenProject(b.dataset.id); m.close(); } catch (e) { alert("開けませんでした: " + e.message); }
   }));
@@ -307,4 +326,220 @@ UI.openJob = async () => {
       await copy(sh.url, "案件の公開リンク");
     } catch (e) { alert("リンクを発行できませんでした: " + e.message); }
   });
+};
+
+/* ══════════════ 共通セット (自作シンボル・パレットの棚) ══════════════
+   自作シンボル (electracad.importedSyms)・自分で作った棚 (electracad.userCats)・記号の分類入れ替え
+   (electracad.symCats) は「社内で 1 セット」のもの。ブラウザごと・URL ごとに別々に持つと、新しい PC や
+   ブラウザで開いたときに空になる。そこでクラウド (/api/shared/<key>) に 1 セット置き、
+     ・起動時に降ろす …… こちらが空なら丸ごと、前に合わせてから触っていなければ置き換え、
+                          両方が変わっていれば id で併合 (同じ id はこちらを採る) して出し直す
+     ・変えたら上げる …… 変更が止まって 20 秒で PUT。サーバーの版 (ver) が進んでいれば 409 → 降ろして併合して出し直す
+   版 (ver) と「こちらに未送信の変更があるか (dirty)」は localStorage (electracad.shared.<key>) に覚える。
+   file:// で開いたときは何もしない (Cloud.ok のときだけ) */
+const SHARED_KEYS = ["symbols", "userCats", "symCats"];
+const SHARED_LABEL = { symbols: "自作シンボル", userCats: "パレットの棚", symCats: "記号の分類" };
+const SHARED_SYNC_MS = 20000;
+const Shared = { on: false, syncing: false, lastAt: "", by: "", pending: false, error: "", applying: false, timer: null };
+const sharedMetaKey = k => `electracad.shared.${k}`;
+function sharedMeta(k) {
+  try { const v = JSON.parse(localStorage.getItem(sharedMetaKey(k)) || "null"); if (v && typeof v.ver === "string") return { ver: v.ver, dirty: !!v.dirty }; } catch (e) { }
+  return { ver: "", dirty: false };
+}
+function sharedMetaSave(k, m) { try { localStorage.setItem(sharedMetaKey(k), JSON.stringify(m)); } catch (e) { } }
+const sharedAnyPending = () => SHARED_KEYS.some(k => sharedMeta(k).dirty);
+/** いまの中身 */
+function sharedSnapshot(k) {
+  if (k === "symbols") return DB_SYMBOLS.filter(s => s.imported);
+  if (k === "userCats") return { ...USER_CATS };
+  return { ...SYM_CAT_OVR };
+}
+function sharedIsEmpty(k) {
+  const v = sharedSnapshot(k);
+  return Array.isArray(v) ? v.length === 0 : Object.keys(v).length === 0;
+}
+function sharedValid(k, v) {
+  if (k === "symbols") return Array.isArray(v) && v.every(s => s && typeof s.id === "string");
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+/** クラウドの中身をこちらへ当てる (replace: 向こうに無い自作シンボルはこちらからも消す。併合のときは false) */
+function sharedApply(k, v, { replace = false } = {}) {
+  Shared.applying = true;
+  try {
+    if (k === "symbols") {
+      const incoming = new Map(v.map(s => [s.id, s]));
+      if (replace) {
+        for (let i = DB_SYMBOLS.length - 1; i >= 0; i--) {
+          const s = DB_SYMBOLS[i];
+          if (s.imported && !incoming.has(s.id)) { DB_SYMBOLS.splice(i, 1); delete SYMBOLS_BY_ID[s.id]; }
+        }
+      }
+      v.forEach(sym => {
+        const cur = SYMBOLS_BY_ID[sym.id];
+        if (cur && !cur.imported) return;                       // 規格記号と同じ id は触らない
+        const next = { ...sym, imported: true };
+        if (cur) { Object.keys(cur).forEach(key => { delete cur[key]; }); Object.assign(cur, next); }   // 置いた機器が参照している実体を保つ
+        else { DB_SYMBOLS.push(next); SYMBOLS_BY_ID[sym.id] = next; }
+      });
+      if (typeof saveImportedSymbols === "function") saveImportedSymbols();
+    } else if (k === "userCats") {
+      Object.keys(USER_CATS).forEach(key => { delete USER_CATS[key]; });
+      Object.assign(USER_CATS, v);
+      if (typeof userCatSave === "function") userCatSave();
+    } else {
+      Object.keys(SYM_CAT_OVR).forEach(key => { delete SYM_CAT_OVR[key]; });
+      Object.assign(SYM_CAT_OVR, v);
+      try { localStorage.setItem("electracad.symCats", JSON.stringify(SYM_CAT_OVR)); } catch (e) { }
+    }
+    if (typeof UI !== "undefined" && UI.buildPalette && document.getElementById("symTree")) UI.buildPalette();
+  } finally { Shared.applying = false; }
+}
+/** 両方が変わっていたときの併合。同じ id はこちら (mine) を採り、向こうにしか無いものを足す */
+function sharedMerge(k, mine, theirs) {
+  if (k === "symbols") {
+    const have = new Set(mine.map(s => s.id));
+    return [...mine, ...theirs.filter(s => !have.has(s.id))];
+  }
+  return { ...theirs, ...mine };
+}
+async function sharedPull(k) {
+  const r = await fetch(`${Cloud.base}/api/shared/${k}`, { cache: "no-store" });
+  if (r.status === 404) return null;
+  if (!r.ok) { let msg = String(r.status); try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (e) { } throw new Error(msg); }
+  const data = await r.json();
+  if (!sharedValid(k, data)) throw new Error(`クラウドの${SHARED_LABEL[k]}の形が違います`);
+  return { ver: r.headers.get("x-shared-ver") || "", updated_at: r.headers.get("x-shared-updated-at") || "", updated_by: r.headers.get("x-shared-updated-by") || "", data };
+}
+async function sharedPush(k, base) {
+  const r = await fetch(`${Cloud.base}/api/shared/${k}`, { method: "PUT", cache: "no-store", headers: { "content-type": "application/json", "x-shared-base": base }, body: JSON.stringify(sharedSnapshot(k)) });
+  if (r.status === 409) { let ver = ""; try { ver = (await r.json()).ver || ""; } catch (e) { } const e = new Error("conflict"); e.conflict = true; e.ver = ver; throw e; }
+  if (!r.ok) { let msg = String(r.status); try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (e) { } throw new Error(msg); }
+  return r.json();
+}
+/** 上げる。409 (別の人が先に更新) なら降ろして併合し、もらった版で出し直す (3 回まで) */
+async function sharedPushRetry(k, base) {
+  let b = base;
+  for (let i = 0; ; i++) {
+    try { return await sharedPush(k, b); }
+    catch (e) {
+      if (!e.conflict || i >= 2) throw e;
+      const remote = await sharedPull(k);
+      if (remote) { sharedApply(k, sharedMerge(k, sharedSnapshot(k), remote.data)); b = remote.ver; } else b = "";
+    }
+  }
+}
+/** 1 種類を合わせる → "none" | "pulled" | "pushed" | "merged" */
+async function sharedSync(k) {
+  const meta = sharedMeta(k);
+  const remote = await sharedPull(k);
+  const done = (res, how) => { sharedMetaSave(k, { ver: res.ver, dirty: false }); Object.assign(Shared, { lastAt: res.updated_at, by: res.updated_by, pending: sharedAnyPending() }); return how; };
+  if (!remote) {
+    if (sharedIsEmpty(k)) return "none";
+    return done(await sharedPushRetry(k, ""), "pushed");
+  }
+  if (remote.ver === meta.ver) {
+    if (!meta.dirty) return "none";
+    return done(await sharedPushRetry(k, meta.ver), "pushed");
+  }
+  const known = meta.ver !== "";
+  if (sharedIsEmpty(k) || (known && !meta.dirty)) {
+    sharedApply(k, remote.data, { replace: true });
+    sharedMetaSave(k, { ver: remote.ver, dirty: false });
+    Object.assign(Shared, { lastAt: remote.updated_at, by: remote.updated_by, pending: sharedAnyPending() });
+    return "pulled";
+  }
+  sharedApply(k, sharedMerge(k, sharedSnapshot(k), remote.data));
+  return done(await sharedPushRetry(k, remote.ver), "merged");
+}
+/** 全種類を合わせる (起動時と、変更の 20 秒後)。失敗は Shared.error に出し、未送信の印は残す */
+async function sharedSyncAll() {
+  if (!Cloud.ok || Shared.syncing) return;
+  Shared.syncing = true; Shared.error = "";
+  try { for (const k of SHARED_KEYS) await sharedSync(k); }
+  catch (e) { Shared.error = `共通セットを合わせられませんでした: ${e.message}`; }
+  finally { Shared.syncing = false; Shared.pending = sharedAnyPending(); if (typeof UI !== "undefined" && UI.updateCloudBadge) UI.updateCloudBadge(); }
+}
+/** こちらを変えたときに呼ばれる (saveImportedSymbols / userCatSave / setSymCat から)。当てている最中は数えない */
+function sharedTouch(k, delayMs = SHARED_SYNC_MS) {
+  if (Shared.applying || !Shared.on) return;
+  sharedMetaSave(k, { ...sharedMeta(k), dirty: true });
+  Shared.pending = true;
+  if (Shared.timer) clearTimeout(Shared.timer);
+  Shared.timer = setTimeout(() => { Shared.timer = null; sharedSyncAll(); }, delayMs);
+}
+/** 起動時 (クラウドが使えると分かったあと) に呼ぶ。降ろし／上げてから見張る */
+async function sharedStart() {
+  Shared.on = true;
+  await sharedSyncAll();
+}
+function sharedStatusText() {
+  if (!Shared.on) return "";
+  if (Shared.error) return Shared.error;
+  if (Shared.syncing) return "合わせています…";
+  if (Shared.pending) return "上げ待ち…";
+  if (Shared.lastAt) return `同期済み (${Shared.lastAt.slice(0, 16).replace("T", " ")}${Shared.by ? " " + Shared.by : ""})`;
+  return "クラウドにも、こちらにもまだありません";
+}
+
+/* ══════════════ まとめてクラウドに保存 ══════════════
+   ブラウザの中の作業中の図面と設計完了履歴のうち、まだクラウドに無いものを全部クラウドの案件として置く。
+   置いたものには cloudId を付けて覚えるので、もう一度押しても二重にならない。
+   (引っ越しで持ってきた過去の図面を、ブラウザが消えても残る場所へ移すための口) */
+function cloudSaveAllPending() {
+  const wip = (typeof wipList === "function" ? wipList() : []).filter(r => r.saved !== false && !r.cloudId);
+  const rel = (typeof relList === "function" ? relList() : []).filter(r => r.saved !== false && !r.cloudId);
+  const desk = !!(typeof wipCurrent === "function" && !wipCurrent() && !App.project.cloudId && typeof migCurrentHasWork === "function" && migCurrentHasWork());
+  return { wip: wip.length, rel: rel.length, desk: desk ? 1 : 0, total: wip.length + rel.length + (desk ? 1 : 0) };
+}
+async function cloudSaveAll() {
+  if (!Cloud.ok) return null;
+  const out = { wip: 0, releases: 0, skipped: 0, errors: [] };
+  // 今の図面が作業中に入っていなければ入れる (そのまま置く対象になる)。作業中のものは最新の中身をしまう
+  if (typeof wipCurrent === "function" && typeof UI.wipSave === "function") {
+    if (wipCurrent()) await UI.wipSave();
+    else if (!App.project.cloudId && typeof migCurrentHasWork === "function" && migCurrentHasWork()) await UI.wipSave({ asNew: true });
+  }
+  const putOne = async (project, id, note) => {
+    project.cloudId = id;
+    if (project.demo) delete project.demo;
+    return cloudJSON(`/api/projects/${encodeURIComponent(id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ project, progress: null, bom: null, note }) });
+  };
+  for (const entry of wipList()) {
+    if (entry.cloudId) { out.skipped++; continue; }
+    try {
+      const text = await relGetSnapshot(entry.id);
+      if (!text) { out.errors.push(`${entry.name || entry.project}: 図面本体がありません`); continue; }
+      const project = typeof text === "string" ? JSON.parse(text) : text;
+      let id = project.cloudId;
+      if (id) out.skipped++;                        // 図面本体が既にクラウドの案件 (前にクラウドから開いた/保存した) → 印だけ付ける
+      else { id = cloudNewId(); await putOne(project, id, `まとめて保存 (作業中: ${entry.name || project.name || ""})`); out.wip++; }
+      if (entry.id === wipCurrent()) App.project.cloudId = id;
+      await relPutSnapshot(entry.id, project);
+      wipSaveList(wipList().map(r => (r.id === entry.id ? { ...r, cloudId: id } : r)));
+    } catch (e) { out.errors.push(`${entry.name || entry.project}: ${e.message}`); }
+  }
+  for (const entry of relList()) {
+    if (entry.cloudId) { out.skipped++; continue; }
+    try {
+      const text = await relGetSnapshot(entry.id);
+      if (!text) { out.errors.push(`${entry.project} rev${entry.rev}: 図面本体がありません`); continue; }
+      const project = typeof text === "string" ? JSON.parse(text) : text;
+      const id = cloudNewId();
+      await putOne(project, id, `まとめて保存 (設計完了 rev${entry.rev} ${entry.stamp || ""}: ${entry.project || project.name || ""})`);
+      await relPutSnapshot(entry.id, project);
+      relSaveList(relList().map(r => (r.id === entry.id ? { ...r, cloudId: id } : r)));
+      out.releases++;
+    } catch (e) { out.errors.push(`${entry.project} rev${entry.rev}: ${e.message}`); }
+  }
+  if (typeof saveLocal === "function") saveLocal();
+  return out;
+}
+UI.cloudSaveAll = async () => {
+  const n = cloudSaveAllPending();
+  if (!confirm(`このブラウザの中の作業中の図面 ${n.wip + n.desk} 件と設計完了履歴 ${n.rel} 件 (まだクラウドに無いもの) をクラウドに置きます。よろしいですか？ (置いたものは覚えるので、二重にはなりません)`)) return null;
+  try {
+    const r = await cloudSaveAll();
+    UI.setMsg(`まとめてクラウドに保存しました — 作業中 ${r.wip} 件・設計完了履歴 ${r.releases} 件${r.skipped ? ` (置いてあった ${r.skipped} 件はそのまま)` : ""}${r.errors.length ? ` — ${r.errors.length} 件は置けませんでした: ${r.errors[0]}` : ""}`);
+    return r;
+  } catch (e) { alert("まとめて保存に失敗しました: " + e.message); return null; }
 };

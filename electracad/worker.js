@@ -32,6 +32,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS shares (
      token TEXT PRIMARY KEY, kind TEXT NOT NULL, ref_id TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL,
      expires_at TEXT, revoked INTEGER DEFAULT 0)`,
+  // 共通セット (自作シンボル・パレットの棚)。中身は R2、いつ・誰が・どの版かは D1
+  `CREATE TABLE IF NOT EXISTS shared (
+     key TEXT PRIMARY KEY, ver TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, size INTEGER DEFAULT 0, r2_key TEXT NOT NULL)`,
 ];
 let schemaReady = null;
 function ensureSchema(env) {
@@ -83,6 +86,59 @@ export default {
   },
 };
 
+/* ── 共通セット /api/shared ──
+   社内で 1 セットだけ持つもの (ElectraCAD: 自作シンボル・パレットの棚と分類) を置く場所。
+   どのブラウザで開いても同じものが降りてきて、変えればみんなに届く。
+   ・中身 (数 MB になりうる JSON) は R2 の shared/<key>.json、「いつ・誰が・どの版 (ver)」は D1
+   ・GET は R2 の本文をそのまま返し、版などはヘッダー (x-shared-ver / -updated-at / -updated-by / -size)
+   ・PUT は x-shared-base に「最後に見た ver」を入れる。サーバーの ver と違えば 409 (別の人が先に更新した) —
+     クライアントは降ろして併合してから、もらった ver を base に入れて出し直す。'*' は強制上書き
+   Panel Studio の worker.js と同じ形 (表名と R2 の接頭辞だけ違う) */
+const SHARED_TABLE = "shared";
+const SHARED_KEY_RE = /^[a-z][a-zA-Z0-9_-]{0,31}$/;
+const SHARED_MAX = 32 * 1024 * 1024;
+async function sharedApi(req, env, email, seg, at) {
+  const m = req.method;
+  if (seg.length === 2 && m === "GET") {
+    const rs = await env.DB.prepare(`SELECT key,ver,updated_at,updated_by,size FROM ${SHARED_TABLE} ORDER BY key`).all();
+    return json({ shared: rs.results || [] });
+  }
+  const key = seg[2];
+  if (seg.length !== 3 || !SHARED_KEY_RE.test(key || "")) return err(400, "key");
+  const r2 = `shared/${key}.json`;
+  if (m === "GET") {
+    const row = await env.DB.prepare(`SELECT * FROM ${SHARED_TABLE} WHERE key=?`).bind(key).first();
+    if (!row) return err(404, "共通セットはまだありません");
+    const obj = await env.FILES.get(r2);
+    if (!obj) return err(404, "共通セットの中身がありません");
+    return new Response(obj.body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
+      "x-shared-ver": row.ver, "x-shared-updated-at": row.updated_at, "x-shared-updated-by": row.updated_by, "x-shared-size": String(row.size) } });
+  }
+  if (m === "PUT") {
+    const base = req.headers.get("x-shared-base") || "";
+    const buf = await req.arrayBuffer();
+    if (buf.byteLength > SHARED_MAX) return err(413, `大きすぎます (${Math.round(buf.byteLength / 1048576)} MB。上限 ${SHARED_MAX / 1048576} MB)`);
+    const head = new TextDecoder().decode(buf.slice(0, 4)).replace(/^\uFEFF/, "").trim()[0];
+    if (head !== "{" && head !== "[") return err(400, "JSON が必要です");
+    const row = await env.DB.prepare(`SELECT ver,updated_at,updated_by FROM ${SHARED_TABLE} WHERE key=?`).bind(key).first();
+    if (row && base !== "*" && base !== row.ver) {
+      return json({ error: `競合: ${row.updated_by} が ${row.updated_at.slice(0, 16).replace("T", " ")} に先に更新しています`, ver: row.ver, updated_at: row.updated_at, updated_by: row.updated_by }, 409);
+    }
+    const ver = uid();
+    await env.FILES.put(r2, buf, { httpMetadata: { contentType: "application/json" } });
+    await env.DB.prepare(`INSERT INTO ${SHARED_TABLE} (key,ver,updated_at,updated_by,size,r2_key) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(key) DO UPDATE SET ver=excluded.ver, updated_at=excluded.updated_at, updated_by=excluded.updated_by, size=excluded.size`)
+      .bind(key, ver, at, email, buf.byteLength, r2).run();
+    return json({ ok: true, key, ver, updated_at: at, updated_by: email, size: buf.byteLength });
+  }
+  if (m === "DELETE") {
+    await env.DB.prepare(`DELETE FROM ${SHARED_TABLE} WHERE key=?`).bind(key).run();
+    await env.FILES.delete(r2);
+    return json({ ok: true });
+  }
+  return err(404, "not found");
+}
+
 /* ── /api ── */
 async function api(req, env, url, email) {
   const seg = url.pathname.split("/").filter(Boolean);   // ["api", ...]
@@ -92,6 +148,8 @@ async function api(req, env, url, email) {
   if (seg[1] === "me" && m === "GET") return json({ email, cloud: true, app: SELF, at });
   // 案件 (Panel Studio との紐づけ) と相手側の読み取り
   if (seg[1] === "jobs" || seg[1] === "peer") return jobApi(req, env, url, email, seg);
+  // 共通セット (社内で 1 セット: 自作シンボル・パレットの棚)
+  if (seg[1] === "shared") return sharedApi(req, env, email, seg, at);
 
   // 案件
   if (seg[1] === "projects" && seg.length === 2 && m === "GET") {

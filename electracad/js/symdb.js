@@ -1306,6 +1306,7 @@ function setSymCat(id, cat) {
   if (cat === (base.cat || "db")) delete SYM_CAT_OVR[id];
   else SYM_CAT_OVR[id] = cat;
   try { localStorage.setItem("electracad.symCats", JSON.stringify(SYM_CAT_OVR)); } catch (e) { }
+  if (typeof sharedTouch === "function") sharedTouch("symCats");
 }
 
 /* ── パレットの棚 (分類) の追加 ──
@@ -1320,6 +1321,7 @@ let USER_CATS = {};
 })();
 function userCatSave() {
   try { localStorage.setItem("electracad.userCats", JSON.stringify(USER_CATS)); } catch (e) { }
+  if (typeof sharedTouch === "function") sharedTouch("userCats");
 }
 /** 標準 + 自分で作った棚。データベースの棚は最後に置く (並びを崩さない) */
 function allCats() {
@@ -1361,6 +1363,7 @@ function deleteUserCat(id) {
   delete USER_CATS[id];
   userCatSave();
   try { localStorage.setItem("electracad.symCats", JSON.stringify(SYM_CAT_OVR)); } catch (e) { }
+  if (moved && typeof sharedTouch === "function") sharedTouch("symCats");
   return moved;
 }
 

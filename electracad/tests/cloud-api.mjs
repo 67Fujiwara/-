@@ -17,6 +17,8 @@
                紐づけ (同じ図面に 2 回目は更新)、案件ビューに両方の進捗と型式で突き合わせた部品表
                (一致 / 盤に未配置 / 回路図に無い / 数量不一致 / 派生部品、全角・ハイフン違いも同じ型式)、
                閲覧専用リンク kind=job が JSON / Markdown / CSV を返す。PUT で改名、DELETE で消える
+   ・shared   : 共通セット (/api/shared/<key>): PUT → GET (本文 + 版ヘッダー) → 古い版からの PUT は 409 →
+                新しい版で 200 → '*' で強制 → 一覧 → 不正な key / 無いもの / JSON でないもの / DELETE
    ・validate : 不正な id / ファイル名 (.. や /) は 400、知らない経路は 404 */
 import { spawn, spawnSync } from "child_process";
 import fs from "fs";
@@ -180,6 +182,24 @@ try {
     renamed: ren.s === 200 && jv2.name === "案件A 改" && jv2.job_no === "J-1R", deleted: (await J(`/api/jobs/${j1.b.id}`)).s === 404,
     badPost: (await post("/api/jobs", { name: "x" })).s === 400 && (await post("/api/jobs", { ecad_id: "bad id" })).s === 400, noJob: (await J("/api/jobs/nope")).s === 404,
     noPeerBom: (await J("/api/peer/projects/nope/bom")).s === 404 };
+  // ── shared (共通セット: 自作シンボル・棚) ──
+  const syms = [{ id: "imp_a", name: "自作A", imported: true, paths: [] }];
+  const sp1 = await put("/api/shared/symbols", syms);
+  const sg1 = await J("/api/shared/symbols");
+  const spOther = await J("/api/shared/symbols", { method: "PUT", headers: { "content-type": "application/json", "x-shared-base": sp1.b.ver }, body: JSON.stringify([...syms, { id: "imp_b", name: "自作B", imported: true }]) });
+  const spStale = await J("/api/shared/symbols", { method: "PUT", headers: { "content-type": "application/json", "x-shared-base": sp1.b.ver }, body: JSON.stringify(syms) });
+  const spNoBase = await put("/api/shared/symbols", syms);
+  const spOk = await J("/api/shared/symbols", { method: "PUT", headers: { "content-type": "application/json", "x-shared-base": spOther.b.ver }, body: JSON.stringify(syms) });
+  const spForce = await J("/api/shared/symbols", { method: "PUT", headers: { "content-type": "application/json", "x-shared-base": "*" }, body: JSON.stringify(syms) });
+  const cats = await put("/api/shared/userCats", { myCat: { name: "自分の棚", color: "#123" } });
+  const slist = await J("/api/shared");
+  const symBytes = Buffer.byteLength(JSON.stringify(syms));   // サーバーはバイト数で数える (日本語は 3 バイト)
+  R.shared = { s1: sp1.s, ver: sp1.b.ver, by: sp1.b.updated_by, size: sp1.b.size === symBytes,
+    get: sg1.s === 200 && JSON.stringify(sg1.b) === JSON.stringify(syms) && sg1.r.headers.get("x-shared-ver") === sp1.b.ver && sg1.r.headers.get("x-shared-updated-by") === "tester@example.com" && sg1.r.headers.get("x-shared-size") === String(symBytes),
+    other: spOther.s, stale: spStale.s, staleVer: spStale.b.ver === spOther.b.ver && /競合/.test(spStale.b.error), noBase: spNoBase.s, ok: spOk.s === 200 && spOk.b.ver !== spOther.b.ver, force: spForce.s,
+    cats: cats.s, list: (slist.b.shared || []).map(r => r.key).join(","), badKey: (await J("/api/shared/Bad%20Key")).s, missing: (await J("/api/shared/symCats")).s,
+    notJson: (await J("/api/shared/symCats", { method: "PUT", headers: { "content-type": "text/plain" }, body: "hello" })).s,
+    del: (await J("/api/shared/userCats", { method: "DELETE" })).s, gone: (await J("/api/shared/userCats")).s };
   // ── validate ──
   R.validate = { badId: (await put("/api/projects/bad%20id", { project: proj })).s, noProj: (await put("/api/projects/pjx", { nope: 1 })).s,
     badFile: (await J("/api/releases/rel1/files/" + encodeURIComponent("a/b"), { method: "PUT", body: "x" })).s,
@@ -205,6 +225,9 @@ const checks = {
   bom: R.bom.s === 200 && R.bom.n === true && R.bom.by === "tester@example.com" && R.bom.missing === 404,
   seed: R.seed.d1 === 0 && R.seed.r2 === 0,
   job: Object.values(R.job).every(v => v === true),
+  shared: R.shared.s1 === 200 && /^[a-f0-9]{32}$/.test(R.shared.ver) && R.shared.by === "tester@example.com" && R.shared.size && R.shared.get && R.shared.other === 200 &&
+    R.shared.stale === 409 && R.shared.staleVer && R.shared.noBase === 409 && R.shared.ok && R.shared.force === 200 && R.shared.cats === 200 && R.shared.list === "symbols,userCats" &&
+    R.shared.badKey === 400 && R.shared.missing === 404 && R.shared.notJson === 400 && R.shared.del === 200 && R.shared.gone === 404,
   validate: R.validate.badId === 400 && R.validate.noProj === 400 && R.validate.badFile === 400 && R.validate.unknown === 404 && R.validate.badShare === 400,
 };
 const bad = Object.entries(checks).filter(([, v]) => !v);
