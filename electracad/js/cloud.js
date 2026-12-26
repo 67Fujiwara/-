@@ -22,6 +22,7 @@ async function cloudDetect(force) {
   } catch (e) { Cloud.ok = false; Cloud.email = ""; }
   if (typeof UI !== "undefined" && UI.updateCloudBadge) UI.updateCloudBadge();
   if (Cloud.ok && typeof sharedStart === "function") sharedStart();   // 共通セット (自作シンボル・棚) を合わせる (待たない)
+  if (Cloud.ok) cloudPullReleases().catch(() => { /* 降ろせなくても使える。次の起動でまた */ });   // 設計完了履歴 (待たない)
   return Cloud.ok;
 }
 async function cloudFetch(path, opt = {}) {
@@ -102,13 +103,15 @@ async function cloudOnRelease(out, entry) {
     await cloudFetch(`/api/releases/${encodeURIComponent(rid)}/files/${encodeURIComponent(name)}`, { method: "PUT", body });
     names.push(name);
   }
+  // 図面そのものと進捗を、出図した姿で先に保存する (その版 id を記録に添える → 他のブラウザが「そのときの図面」を開ける)
+  const saved = await cloudSave({ note: `設計完了 Rev ${entry.rev} 第 ${entry.seq} 版` });
   await cloudJSON(`/api/projects/${encodeURIComponent(pid)}/releases`, { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ id: rid, project: App.project.name, rev: entry.rev, seq: entry.seq, note: entry.note, pages: entry.pages,
-      drcErr: entry.drcErr, drcWarn: entry.drcWarn, files: names }) });
-  // 図面そのものと進捗も、出図した姿で保存しておく
-  await cloudSave({ note: `設計完了 Rev ${entry.rev} 第 ${entry.seq} 版` });
-  return { id: rid, files: names };
+      drcErr: entry.drcErr, drcWarn: entry.drcWarn, files: names, version: (saved && saved.version) || "", extra: cloudRelExtra(entry) }) });
+  return { id: rid, files: names, version: (saved && saved.version) || "" };
 }
+/** 出図の記録に添える細目 (履歴の一覧に出すもの。図面本体を開かずに表示できるように) */
+const cloudRelExtra = e => ({ by: e.by || "", devices: +e.devices || 0, wires: +e.wires || 0, dwgNos: (e.dwgNos || []).slice(0, 200), pageNames: (e.pageNames || []).slice(0, 200) });
 /** 閲覧専用リンクを発行する (kind: "progress" = 進捗 / "release" = 出図物) */
 async function cloudShare(kind, ref, days = 365) {
   return cloudJSON(`/api/shares`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, ref, days }) });
@@ -212,7 +215,7 @@ UI.cloudOpen = async () => {
     const btn = foot.querySelector("#cpSaveAll"); btn.disabled = true; btn.textContent = "置いています…";
     const r = await UI.cloudSaveAll();
     if (!r) { const p2 = cloudSaveAllPending(); btn.disabled = !p2.total; btn.textContent = `まとめてクラウドに保存 (未保存 ${p2.total} 件)`; return; }
-    foot.querySelector("#cpSaveAllNote").textContent = `作業中 ${r.wip} 件・設計完了履歴 ${r.releases} 件を置きました${r.skipped ? ` (置いてあった ${r.skipped} 件はそのまま)` : ""}${r.errors.length ? ` — ${r.errors.length} 件は置けませんでした: ${r.errors[0]}` : ""}`;
+    foot.querySelector("#cpSaveAllNote").textContent = cloudSaveAllText(r);
     const p2 = cloudSaveAllPending(); btn.textContent = `まとめてクラウドに保存 (未保存 ${p2.total} 件)`; btn.disabled = !p2.total;
     try { list = (await cloudJSON("/api/projects")).projects || []; } catch (e) { /* 一覧の更新だけ失敗 */ }
     const rows = body.querySelector("#cpRows");
@@ -487,13 +490,14 @@ function sharedStatusText() {
    (引っ越しで持ってきた過去の図面を、ブラウザが消えても残る場所へ移すための口) */
 function cloudSaveAllPending() {
   const wip = (typeof wipList === "function" ? wipList() : []).filter(r => r.saved !== false && !r.cloudId);
-  const rel = (typeof relList === "function" ? relList() : []).filter(r => r.saved !== false && !r.cloudId);
+  // 履歴は図面を置いただけ (前の版のまとめて保存) でも、出図の記録が無ければ他のブラウザに出ない → 未保存に数える
+  const rel = (typeof relList === "function" ? relList() : []).filter(r => r.saved !== false && (!r.cloudId || !r.cloudRelease));
   const desk = !!(typeof wipCurrent === "function" && !wipCurrent() && !App.project.cloudId && typeof migCurrentHasWork === "function" && migCurrentHasWork());
   return { wip: wip.length, rel: rel.length, desk: desk ? 1 : 0, total: wip.length + rel.length + (desk ? 1 : 0) };
 }
 async function cloudSaveAll() {
   if (!Cloud.ok) return null;
-  const out = { wip: 0, releases: 0, skipped: 0, errors: [] };
+  const out = { wip: 0, releases: 0, records: 0, skipped: 0, errors: [] };
   // 今の図面が作業中に入っていなければ入れる (そのまま置く対象になる)。作業中のものは最新の中身をしまう
   if (typeof wipCurrent === "function" && typeof UI.wipSave === "function") {
     if (wipCurrent()) await UI.wipSave();
@@ -518,28 +522,80 @@ async function cloudSaveAll() {
       wipSaveList(wipList().map(r => (r.id === entry.id ? { ...r, cloudId: id } : r)));
     } catch (e) { out.errors.push(`${entry.name || entry.project}: ${e.message}`); }
   }
+  // 出図の記録 (他のブラウザはこれを見て履歴を降ろす)。version が空なら案件の最新 = まとめて保存で置いた図面
+  const postRecord = async (entry, pid, version) => {
+    const rid = String(entry.id).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || cloudNewId();
+    await cloudJSON(`/api/projects/${encodeURIComponent(pid)}/releases`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: rid, project: entry.project || "", rev: entry.rev, seq: entry.seq, note: entry.note || "", pages: entry.pages,
+        drcErr: entry.drcErr, drcWarn: entry.drcWarn, files: entry.files || [], version: version || "", extra: cloudRelExtra(entry) }) });
+    return rid;
+  };
   for (const entry of relList()) {
-    if (entry.cloudId) { out.skipped++; continue; }
+    if (entry.cloudId && entry.cloudRelease) { out.skipped++; continue; }
     try {
+      if (entry.cloudId) {
+        // 図面は置いてある (前の版のまとめて保存) が記録が無い → 記録だけ足す
+        const rid = await postRecord(entry, entry.cloudId, entry.cloudVersion || "");
+        relSaveList(relList().map(r => (r.id === entry.id ? { ...r, cloudRelease: rid } : r)));
+        out.records++;
+        continue;
+      }
       const text = await relGetSnapshot(entry.id);
       if (!text) { out.errors.push(`${entry.project} rev${entry.rev}: 図面本体がありません`); continue; }
       const project = typeof text === "string" ? JSON.parse(text) : text;
       const id = cloudNewId();
-      await putOne(project, id, `まとめて保存 (設計完了 rev${entry.rev} ${entry.stamp || ""}: ${entry.project || project.name || ""})`);
+      const res = await putOne(project, id, `まとめて保存 (設計完了 rev${entry.rev} ${entry.stamp || ""}: ${entry.project || project.name || ""})`);
       await relPutSnapshot(entry.id, project);
-      relSaveList(relList().map(r => (r.id === entry.id ? { ...r, cloudId: id } : r)));
+      const rid = await postRecord(entry, id, res && res.version);
+      relSaveList(relList().map(r => (r.id === entry.id ? { ...r, cloudId: id, cloudRelease: rid, cloudVersion: (res && res.version) || "" } : r)));
       out.releases++;
     } catch (e) { out.errors.push(`${entry.project} rev${entry.rev}: ${e.message}`); }
   }
   if (typeof saveLocal === "function") saveLocal();
   return out;
 }
+/** まとめて保存の結果の文 */
+const cloudSaveAllText = r => `作業中 ${r.wip} 件・設計完了履歴 ${r.releases} 件を置きました${r.records ? ` (出図の記録を ${r.records} 件足しました)` : ""}${r.skipped ? ` (置いてあった ${r.skipped} 件はそのまま)` : ""}${r.errors.length ? ` — ${r.errors.length} 件は置けませんでした: ${r.errors[0]}` : ""}`;
+
+/* ══════════════ 設計完了履歴をクラウドから降ろす ══════════════
+   出図の記録 (releases) はクラウドにあるが、履歴の一覧はブラウザの中のリスト。
+   起動時に記録を見て、このブラウザに無い履歴を一覧に足す。図面本体はその場では取らず、
+   「開く」「DXF」「JSON」で要るときに版 (version) から取る (relGetSnapshot)。
+   こちらで「削除」した記録は覚えて (electracad.relHidden) 二度と足さない */
+async function cloudPullReleases() {
+  if (!Cloud.ok || typeof relList !== "function") return 0;
+  const { releases } = await cloudJSON("/api/releases");
+  const local = relList();
+  const hidden = new Set(typeof relHidden === "function" ? relHidden() : []);
+  const added = [];
+  for (const r of releases || []) {
+    if (!r || !r.id || hidden.has(r.id)) continue;
+    if (local.some(e => e.cloudRelease === r.id || e.id === r.id || e.id === `cl_${r.id}`)) continue;
+    const x = r.extra || {};
+    const d = new Date(r.created_at || Date.now());
+    added.push({
+      id: `cl_${r.id}`, at: d.toISOString(), stamp: relStamp(d),
+      project: r.project_name || "", rev: String(r.rev || "0"), seq: +r.seq || 1, by: x.by || r.created_by || "",
+      note: r.note || "", pages: +r.pages || 0, devices: +x.devices || 0, wires: +x.wires || 0,
+      drcErr: +r.drc_err || 0, drcWarn: +r.drc_warn || 0, dwgNos: x.dwgNos || [], pageNames: x.pageNames || [],
+      files: r.files || [], folder: "", saved: true, fromCloud: true,
+      cloudId: r.project_id, cloudRelease: r.id, cloudVersion: r.version || "",
+    });
+  }
+  if (added.length) {
+    const list = [...local, ...added].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+    relSaveList(list);
+    if (UI.updateReleaseBadge) UI.updateReleaseBadge();
+  }
+  return added.length;
+}
+
 UI.cloudSaveAll = async () => {
   const n = cloudSaveAllPending();
   if (!confirm(`このブラウザの中の作業中の図面 ${n.wip + n.desk} 件と設計完了履歴 ${n.rel} 件 (まだクラウドに無いもの) をクラウドに置きます。よろしいですか？ (置いたものは覚えるので、二重にはなりません)`)) return null;
   try {
     const r = await cloudSaveAll();
-    UI.setMsg(`まとめてクラウドに保存しました — 作業中 ${r.wip} 件・設計完了履歴 ${r.releases} 件${r.skipped ? ` (置いてあった ${r.skipped} 件はそのまま)` : ""}${r.errors.length ? ` — ${r.errors.length} 件は置けませんでした: ${r.errors[0]}` : ""}`);
+    UI.setMsg(`まとめてクラウドに保存しました — ${cloudSaveAllText(r)}`);
     return r;
   } catch (e) { alert("まとめて保存に失敗しました: " + e.message); return null; }
 };

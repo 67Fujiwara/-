@@ -40,7 +40,10 @@ await p.waitForTimeout(900);
 const R = await p.evaluate(async () => {
   const out = {};
   // 偽の API
-  const store = { projects: {}, releases: {}, files: {}, shares: [], jobs: [] };
+  const store = { projects: {}, releases: {}, files: {}, shares: [], jobs: [], versions: {}, vn: 0 };
+  // 出図の記録 (releases 表) の行の形 (Worker が返す形に寄せる)
+  const relRow = r => ({ id: r.id, project_id: r.project_id, project_name: r.project || "", created_at: r.created_at || "2026-01-01T00:00:00Z", created_by: r.created_by || "me@example.com",
+    rev: r.rev || "0", seq: r.seq || 1, note: r.note || "", pages: r.pages || 0, drc_err: r.drcErr || 0, drc_warn: r.drcWarn || 0, files: r.files || [], version: r.version || "", extra: r.extra || {} });
   const psSheet = { format: "panel-studio/electracad-sheets", version: 1, job: { jobNo: "J-9" }, panel: { id: "BOX-9", model: "BOX-9", outer: { w: 600, h: 400, d: 250 } },
     sheets: ["cabinet_full", "cabinet_holes", "plate_full", "plate_holes"].map(id => ({ id, title: id, extent: { w: 600, h: 400 }, entities: [{ t: "line", x1: 0, y1: 0, x2: 600, y2: 0 }] })) };
   // Panel Studio の「ElectraCAD に送る」が置く軽量版 (2 枚・案件番号なし)。store.sheets が null のうちは 404 → 設計完了の出図物へ落ちる
@@ -67,13 +70,16 @@ const R = await p.evaluate(async () => {
     if (u === "/api/projects" && m === "GET") return ok({ projects: Object.values(store.projects).map(x => x.meta) });
     if ((mm = /^\/api\/projects\/([^/]+)$/.exec(u))) {
       const id = decodeURIComponent(mm[1]);
-      if (m === "PUT") { const body = JSON.parse(opt.body); store.projects[id] = { meta: { id, name: body.project.name, dwg_no: "", rev: "0", pages: body.project.pages.length, devices: 0, wires: 0, updated_at: "2026-01-01T00:00:00Z", updated_by: "me@example.com" }, project: body.project, progress: body.progress };
-        return ok({ ok: true, id, size: opt.body.length, updated_by: "me@example.com" }); }
+      if (m === "PUT") { const body = JSON.parse(opt.body); const version = "v_" + (++store.vn); store.versions[version] = body.project;
+        store.projects[id] = { meta: { id, name: body.project.name, dwg_no: "", rev: "0", pages: body.project.pages.length, devices: 0, wires: 0, updated_at: "2026-01-01T00:00:00Z", updated_by: "me@example.com" }, project: body.project, progress: body.progress, version };
+        return ok({ ok: true, id, version, size: opt.body.length, updated_by: "me@example.com" }); }
       if (m === "GET") return store.projects[id] ? ok({ meta: store.projects[id].meta, project: store.projects[id].project }) : ok({ error: "nf" }, 404);
       if (m === "DELETE") { delete store.projects[id]; return ok({ ok: true }); }
     }
     if ((mm = /^\/api\/releases\/([^/]+)\/files\/(.+)$/.exec(u)) && m === "PUT") { store.files[mm[1] + "/" + decodeURIComponent(mm[2])] = opt.body; return ok({ ok: true }); }
-    if ((mm = /^\/api\/projects\/([^/]+)\/releases$/.exec(u)) && m === "POST") { const body = JSON.parse(opt.body); store.releases[body.id] = body; return ok({ ok: true, id: body.id }); }
+    if ((mm = /^\/api\/projects\/([^/]+)\/releases$/.exec(u)) && m === "POST") { const body = JSON.parse(opt.body); store.releases[body.id] = { ...body, project_id: decodeURIComponent(mm[1]) }; return ok({ ok: true, id: body.id }); }
+    if (u === "/api/releases" && m === "GET") return ok({ releases: Object.values(store.releases).map(relRow) });
+    if ((mm = /^\/api\/versions\/([^/]+)$/.exec(u)) && m === "GET") return store.versions[mm[1]] ? ok({ version: { id: mm[1] }, project: store.versions[mm[1]] }) : ok({ error: "nf" }, 404);
     if (u === "/api/peer/projects" && m === "GET") return ok({ app: "panel-studio", projects: [{ id: "ps9", name: "制御盤X", model: "BOX-9", status: "draft", updated_by: "ps@example.com", updated_at: "2026-01-02T00:00:00Z" }] });
     if (u === "/api/peer/projects/ps9/sheets") return store.sheets ? ok({ app: "panel-studio", updated_at: "2026-01-05T00:00:00Z", updated_by: "ps@example.com", sheets: store.sheets }) : ok({ error: "Panel Studio 側にまだ盤図がありません (Panel Studio で「ElectraCAD に送る」を押すと上がります)" }, 404);
     if (u === "/api/peer/projects/ps9/releases") return ok({ app: "panel-studio", releases: [{ id: "psrelNew", files: ["制御盤X.pdf"] }, { id: "psrelOld", files: ["制御盤X.pdf", "制御盤X_electracad.json"] }] });
@@ -113,6 +119,13 @@ const R = await p.evaluate(async () => {
   const mineSym = { id: "sh_mine", name: "こちらの自作記号", cat: "input", w: 10, h: 10, bounds: [-2, -2, 14, 14], body: "<rect x='0' y='0' width='10' height='10'/>", pins: [], imported: true };
   DB_SYMBOLS.push(mineSym); SYMBOLS_BY_ID[mineSym.id] = mineSym; saveImportedSymbols();
   ["symbols", "userCats", "symCats"].forEach(k2 => localStorage.removeItem("electracad.shared." + k2));
+  // 別のブラウザが出図した記録がクラウドにある (このブラウザの履歴には無い) → 検出のあと自動で一覧に足される
+  const remoteProj = newProject("遠くの図面Z"); remoteProj.pages.forEach((pg, i) => { pg.no = i + 1; });
+  store.versions.v_remote = JSON.parse(JSON.stringify(remoteProj));
+  store.projects.pjremote = { meta: { id: "pjremote", name: "遠くの図面Z", dwg_no: "", rev: "2", pages: remoteProj.pages.length, devices: 0, wires: 0, updated_at: "2026-02-01T03:04:00Z", updated_by: "b@example.com" }, project: remoteProj, version: "v_remote" };
+  store.releases.rel_remote = { id: "rel_remote", project_id: "pjremote", project: "遠くの図面Z", rev: "2", seq: 1, note: "遠くで出図", pages: 3, drcErr: 0, drcWarn: 2, files: ["z.pdf"], version: "v_remote",
+    extra: { by: "鈴木", devices: 7, wires: 9, dwgNos: ["Z-1"], pageNames: ["表紙"] }, created_at: "2026-02-01T03:04:00Z", created_by: "b@example.com" };
+  localStorage.removeItem("electracad.relHidden");
   // ── detect ──
   Cloud.checked = false; Cloud.ok = false;
   out.detect = { file: await cloudDetect(false), ok: await cloudDetect(true), email: Cloud.email, badge: document.querySelector("#cloudBadge").style.display !== "none" };
@@ -217,9 +230,14 @@ const R = await p.evaluate(async () => {
   document.querySelector("#cpClose") && document.querySelector("#cpClose").click();
   // ── release ──
   const outFiles = [{ name: "a_rev1_p1.pdf", data: new Uint8Array([1, 2, 3]) }, { name: "a_rev1.ecad.json", data: "{}" }];
-  const relRes = await cloudOnRelease(outFiles, { id: "rel_x1", rev: "1", seq: 1, note: "n", pages: 5, drcErr: 0, drcWarn: 1 });
-  out.release = { id: relRes.id, files: relRes.files.join("|"), stored: Object.keys(store.files).join("|"), rec: store.releases.rel_x1 && store.releases.rel_x1.files.join("|"),
-    savedAfter: calls.filter(c => c.m === "PUT" && /\/api\/projects\/other$/.test(c.u)).length >= 1 };
+  const relRes = await cloudOnRelease(outFiles, { id: "rel_x1", rev: "1", seq: 1, note: "n", pages: 5, drcErr: 0, drcWarn: 1, by: "山田", devices: 3, wires: 4, dwgNos: ["E-1", "E-2"], pageNames: ["表紙", "回路"] });
+  const relRec = store.releases.rel_x1 || {};
+  const iSave = calls.findIndex(c => c.m === "PUT" && /\/api\/projects\/other$/.test(c.u)), iRec = calls.findIndex(c => c.m === "POST" && /\/api\/projects\/other\/releases$/.test(c.u));
+  out.release = { id: relRes.id, files: relRes.files.join("|"), stored: Object.keys(store.files).join("|"), rec: relRec.files && relRec.files.join("|"),
+    savedAfter: calls.filter(c => c.m === "PUT" && /\/api\/projects\/other$/.test(c.u)).length >= 1,
+    // 図面を先に保存し、その版 id を記録に添える (他のブラウザが「そのときの図面」を開くため)。細目も添える
+    savedFirst: iSave >= 0 && iRec > iSave, version: relRec.version, versionOfSave: (store.projects.other || {}).version, resVersion: relRes.version,
+    extra: JSON.stringify(relRec.extra || null) };
   // ── share ──
   UI.openProgress(); await new Promise(r => setTimeout(r, 100));
   const btn = document.querySelector("#pgShare");
@@ -329,7 +347,7 @@ const R = await p.evaluate(async () => {
   const pend0 = cloudSaveAllPending();
   await UI.cloudOpen(); await wait(200);
   const saBtn = document.querySelector("#cpSaveAll");
-  out.saveAll = { pend: pend0, btn: saBtn && saBtn.textContent, relHadNoCloud: relEntry && !relEntry.cloudId, sharedLine: (document.querySelector("#cpSharedText") || {}).textContent };
+  out.saveAll = { pend: pend0, btn: saBtn && saBtn.textContent, relHadNoCloud: relEntry && !relEntry.cloudId, relId: relEntry.id, relFiles: relEntry.files, sharedLine: (document.querySelector("#cpSharedText") || {}).textContent };
   const putsBeforeAll = calls.filter(c => c.m === "PUT" && /^\/api\/projects\/[^/]+$/.test(c.u)).length;
   window.confirm = () => true;
   saBtn.click(); await wait(800);
@@ -337,14 +355,55 @@ const R = await p.evaluate(async () => {
   const wl = wipList(), rl = relList();
   out.saveAll.after = { puts: allPuts.length, notes: allPuts.map(b => b.note).sort().join("|"), names: allPuts.map(b => b.project.name).sort().join("|"),
     wipA: (wl.find(r => r.id === wipA) || {}).cloudId, wipX: (wl.find(r => r.id === wipX) || {}).cloudId === xId, wipD: wl.some(r => r.project === "今の図面D" && r.cloudId),
-    rel: (rl.find(r => r.id === relEntry.id) || {}).cloudId, deskId: App.project.cloudId, note: document.querySelector("#cpSaveAllNote").textContent, btn: document.querySelector("#cpSaveAll").textContent,
+    rel: (rl.find(r => r.id === relEntry.id) || {}).cloudId, relRec: (rl.find(r => r.id === relEntry.id) || {}).cloudRelease, relVer: (rl.find(r => r.id === relEntry.id) || {}).cloudVersion,
+    // 履歴には出図の記録も残す (版 id つき) → 他のブラウザに出る
+    recOnCloud: (rec => rec && JSON.stringify({ pid: rec.project_id === (rl.find(r => r.id === relEntry.id) || {}).cloudId, ver: rec.version === (store.projects[(rl.find(r => r.id === relEntry.id) || {}).cloudId] || {}).version, name: rec.project, rev: rec.rev, files: rec.files, by: (rec.extra || {}).by, devs: (rec.extra || {}).devices }))(store.releases[relEntry.id]),
+    deskId: App.project.cloudId, note: document.querySelector("#cpSaveAllNote").textContent, btn: document.querySelector("#cpSaveAll").textContent,
     disabled: document.querySelector("#cpSaveAll").disabled, pend: cloudSaveAllPending().total, stored: Object.keys(store.projects).length,
     snapHasCloud: (sn => (typeof sn === "string" ? JSON.parse(sn) : sn).cloudId)(await relGetSnapshot(wipA)) === (wl.find(r => r.id === wipA) || {}).cloudId };
   // 2 回目は何も送らない
   const putsBefore2 = calls.filter(c => c.m === "PUT" && /^\/api\/projects\/[^/]+$/.test(c.u)).length;
   const r2 = await cloudSaveAll();
   out.saveAll.again = { r: r2, puts: calls.filter(c => c.m === "PUT" && /^\/api\/projects\/[^/]+$/.test(c.u)).length - putsBefore2 };
+  // 前の版のまとめて保存 (図面は置いたが記録が無い) → 未保存に数え、記録だけ足す (図面は上げ直さない)
+  relSaveList(relList().map(r => (r.id === relEntry.id ? { ...r, cloudRelease: "" } : r)));
+  delete store.releases[relEntry.id];
+  const pend3 = cloudSaveAllPending();
+  const putsBefore3 = calls.filter(c => c.m === "PUT").length, postsBefore3 = calls.filter(c => c.m === "POST" && /\/releases$/.test(c.u)).length;
+  const r3 = await cloudSaveAll();
+  out.saveAll.recordOnly = { pendRel: pend3.rel, r: r3, puts: calls.filter(c => c.m === "PUT").length - putsBefore3, posts: calls.filter(c => c.m === "POST" && /\/releases$/.test(c.u)).length - postsBefore3,
+    ver: (store.releases[relEntry.id] || {}).version, entryRec: (relList().find(r => r.id === relEntry.id) || {}).cloudRelease, pendAfter: cloudSaveAllPending().rel };
   document.querySelector("#cpClose").click();
+  // ── pull (設計完了履歴をクラウドから降ろす) ──
+  // 検出のときに rel_remote が足されている (図面本体は無い)。R の記録と rel_x1 (cloudOnRelease 直叩きの記録) は…
+  const pulled = relList().find(r => r.id === "cl_rel_remote") || null;
+  out.pull = { atDetect: !!pulled, stampExpected: relStamp(new Date("2026-02-01T03:04:00Z")), fields: pulled && JSON.stringify({ project: pulled.project, rev: pulled.rev, by: pulled.by, note: pulled.note, pages: pulled.pages, devices: pulled.devices, wires: pulled.wires, drcWarn: pulled.drcWarn, dwgNos: pulled.dwgNos, pageNames: pulled.pageNames, files: pulled.files, stamp: pulled.stamp, saved: pulled.saved, cloudId: pulled.cloudId, cloudRelease: pulled.cloudRelease, cloudVersion: pulled.cloudVersion }) };
+  // 2 回目: R (記録あり・手元にもある) は足さない。rel_x1 (記録だけ) は足す
+  const nPull2 = await cloudPullReleases();
+  out.pull.second = { n: nPull2, dupR: relList().filter(r => r.cloudRelease === relEntry.id).length, x1: !!relList().find(r => r.id === "cl_rel_x1"), total: relList().length };
+  out.pull.third = await cloudPullReleases();
+  // 本体は「開く」などで要るときに版から取り、手元にも置く (2 回目は取りに行かない)
+  const getsBefore = calls.filter(c => c.u === "/api/versions/v_remote").length;
+  const snap1 = await relGetSnapshot("cl_rel_remote");
+  const snap2 = await relGetSnapshot("cl_rel_remote");
+  out.pull.snap = { name: snap1 && snap1.name, pages: snap1 && snap1.pages.length, cloudId: snap1 && snap1.cloudId, same: !!snap2 && snap2.name === snap1.name, gets: calls.filter(c => c.u === "/api/versions/v_remote").length - getsBefore };
+  // クラウドが使えるときの設計完了: 図面を保存 → 版 id と細目 (設計者・図番…) つきの記録。履歴の行にも版 id が残る
+  App.project = newProject("出図する図面L"); UI.renumberPages();
+  addDevice(App.project.pages.find(isDrawingPage), "coil", 100, 100, { tag: "-K7" });
+  await UI.runRelease({ dxf: false, pdfIn: false, pdfCus: false, json: true, pack: "zip", dpi: 150, note: "本番", rev: "2", by: "田中", errs: 0, warns: 1, devs: 1, wires: 0, seq: 2 });
+  await wait(200);
+  const live = relList().find(r => r.project === "出図する図面L") || {};
+  const liveRec = store.releases[live.cloudRelease] || {};
+  out.pull.live = { rec: !!liveRec.id, by: (liveRec.extra || {}).by, devs: (liveRec.extra || {}).devices, dwg: JSON.stringify((liveRec.extra || {}).dwgNos || null) === JSON.stringify(live.dwgNos || null) && (live.dwgNos || []).length > 0,
+    ver: liveRec.version && liveRec.version === live.cloudVersion && liveRec.version === (store.projects[live.cloudId] || {}).version, pend: cloudSaveAllPending().rel };
+  // 履歴の一覧で「開く」が押せる (saved) こと、「削除」すると覚えて次は足さないこと
+  UI.openReleaseHistory(); await wait(100);
+  const row = document.querySelector('.rel-row[data-id="cl_rel_remote"]');
+  out.pull.row = { shown: !!row, openEnabled: !!row && !row.querySelector(".rl-open").disabled, text: row && row.textContent.replace(/\s+/g, " ") };
+  window.confirm = () => true;
+  row.querySelector(".rl-del").click(); await wait(200);
+  out.pull.deleted = { gone: !relList().some(r => r.id === "cl_rel_remote"), hidden: relHidden().includes("rel_remote"), readd: await cloudPullReleases(), still: !relList().some(r => r.id === "cl_rel_remote") };
+  document.querySelector("#rlClose").click();
   // ── menu ──
   const labels = Object.values(MENUS).flat().map(i => i.label || "");
   out.menu = ["クラウドから開く…", "クラウドに保存", "別の案件としてクラウドに保存", "案件 (Panel Studio 連携)…"].every(t => labels.includes(t)) && labels.filter(l => l === "案件 (Panel Studio 連携)…").length === 2;
@@ -354,12 +413,13 @@ const R = await p.evaluate(async () => {
 const checks = {
   noPageErrors: errs.length === 0,
   detect: R.detect.file === false && R.detect.ok === true && R.detect.email === "me@example.com" && R.detect.badge,
-  save: R.save.id1 && R.save.same && R.save.newId && R.save.name === "クラウド案件" && R.save.hasProgress && R.save.devices === 1 && R.save.dirty === false && R.save.stored === 2,
+  save: R.save.id1 && R.save.same && R.save.newId && R.save.name === "クラウド案件" && R.save.hasProgress && R.save.devices === 1 && R.save.dirty === false && R.save.stored === 3,   // 3 = 保存 2 件 + 遠くの図面Z (出図の記録の案件)
   saveOver: R.saveOver.cloudPut === 1 && R.saveOver.pickerWhileCloud === 0 && R.saveOver.pickerAfter === 0 && R.saveOver.cloudPut2 === 1 && R.saveOver.newId &&
     R.saveOver.filePut === 0 && R.saveOver.written === 1 && R.saveOver.fileId === undefined,
-  open: R.open.rows === 4 && R.open.marked && R.open.name === "別の案件" && R.open.cloudId === "other" && R.open.hasKZ && R.open.closed && R.open.deleted,
+  open: R.open.rows === 5 && R.open.marked && R.open.name === "別の案件" && R.open.cloudId === "other" && R.open.hasKZ && R.open.closed && R.open.deleted,
   release: R.release.id === "rel_x1" && R.release.files === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.stored === "rel_x1/a_rev1_p1.pdf|rel_x1/a_rev1.ecad.json" &&
-    R.release.rec === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.savedAfter,
+    R.release.rec === "a_rev1_p1.pdf|a_rev1.ecad.json" && R.release.savedAfter && R.release.savedFirst && /^v_\d+$/.test(R.release.version || "") && R.release.version === R.release.versionOfSave && R.release.resVersion === R.release.version &&
+    R.release.extra === '{"by":"山田","devices":3,"wires":4,"dwgNos":["E-1","E-2"],"pageNames":["表紙","回路"]}',
   share: R.share.btn && /\/share\/t{48}$/.test(R.share.url) && R.share.req && R.share.savedFirst && R.share.prefilled && R.share.duetHasUrl && R.share.enabledWithoutId && R.share.emptyWithoutId && R.share.newId && R.share.newRef,
   bom: R.bom.isArr && R.bom.k9 && R.bom.noDash && R.bom.fromBuild,
   job: R.job.unlinked && R.job.peer && R.job.peerText && R.job.linked && R.job.view && R.job.pulled.added === 4 && R.job.pulled.panels === 4 && R.job.pulled.jobNo === "J-9" && R.job.pulled.cab === "BOX-9" &&
@@ -381,8 +441,18 @@ const checks = {
     R.saveAll.after.puts === 3 && R.saveAll.after.notes === "まとめて保存 (作業中: 今の図面D)|まとめて保存 (作業中: 作業中の案件W)|まとめて保存 (設計完了 rev3 " + R.saveAll.after.notes.split("rev3 ")[1] &&
     /^まとめて保存 \(設計完了 rev3 \d{4}-\d{2}-\d{2} \d{2}:\d{2}: 履歴の案件R\)$/.test(R.saveAll.after.notes.split("|")[2]) && R.saveAll.after.names === "今の図面D|作業中の案件W|履歴の案件R" &&
     /^pj/.test(R.saveAll.after.wipA || "") && R.saveAll.after.wipX && R.saveAll.after.wipD && /^pj/.test(R.saveAll.after.rel || "") && /^pj/.test(R.saveAll.after.deskId || "") &&
-    /作業中 2 件・設計完了履歴 1 件を置きました \(置いてあった 1 件はそのまま\)/.test(R.saveAll.after.note) && /未保存 0 件/.test(R.saveAll.after.btn) && R.saveAll.after.disabled && R.saveAll.after.pend === 0 &&
-    R.saveAll.after.snapHasCloud && R.saveAll.again.r.wip === 0 && R.saveAll.again.r.releases === 0 && R.saveAll.again.r.skipped === 4 && R.saveAll.again.puts === 0,
+    /作業中 2 件・設計完了履歴 1 件を置きました \(置いてあった 2 件はそのまま\)/.test(R.saveAll.after.note) && /未保存 0 件/.test(R.saveAll.after.btn) && R.saveAll.after.disabled && R.saveAll.after.pend === 0 &&
+    R.saveAll.after.snapHasCloud && R.saveAll.again.r.wip === 0 && R.saveAll.again.r.releases === 0 && R.saveAll.again.r.records === 0 && R.saveAll.again.r.skipped === 5 && R.saveAll.again.puts === 0 &&
+    R.saveAll.after.relRec === R.saveAll.relId && /^v_\d+$/.test(R.saveAll.after.relVer || "") &&
+    R.saveAll.after.recOnCloud === JSON.stringify({ pid: true, ver: true, name: "履歴の案件R", rev: "3", files: R.saveAll.relFiles, by: "", devs: 1 }) &&
+    R.saveAll.recordOnly.pendRel === 1 && R.saveAll.recordOnly.r.records === 1 && R.saveAll.recordOnly.r.releases === 0 && R.saveAll.recordOnly.r.wip === 0 && R.saveAll.recordOnly.r.skipped === 4 &&
+    R.saveAll.recordOnly.puts === 0 && R.saveAll.recordOnly.posts === 1 && R.saveAll.recordOnly.ver === R.saveAll.after.relVer && R.saveAll.recordOnly.entryRec === R.saveAll.relId && R.saveAll.recordOnly.pendAfter === 0,
+  pull: R.pull.atDetect && R.pull.fields === JSON.stringify({ project: "遠くの図面Z", rev: "2", by: "鈴木", note: "遠くで出図", pages: 3, devices: 7, wires: 9, drcWarn: 2, dwgNos: ["Z-1"], pageNames: ["表紙"], files: ["z.pdf"], stamp: R.pull.stampExpected, saved: true, cloudId: "pjremote", cloudRelease: "rel_remote", cloudVersion: "v_remote" }) &&
+    R.pull.second.n === 1 && R.pull.second.dupR === 1 && R.pull.second.x1 && R.pull.third === 0 &&
+    R.pull.snap.name === "遠くの図面Z" && R.pull.snap.pages >= 1 && R.pull.snap.cloudId === "pjremote" && R.pull.snap.same && R.pull.snap.gets === 1 &&
+    R.pull.row.shown && R.pull.row.openEnabled && /遠くの図面Z/.test(R.pull.row.text) && /鈴木/.test(R.pull.row.text) && /機器 7/.test(R.pull.row.text) &&
+    R.pull.deleted.gone && R.pull.deleted.hidden && R.pull.deleted.readd === 0 && R.pull.deleted.still &&
+    R.pull.live.rec && R.pull.live.by === "田中" && R.pull.live.devs === 1 && R.pull.live.dwg && R.pull.live.ver && R.pull.live.pend === 0,
 };
 const bad = Object.entries(checks).filter(([, v]) => !v);
 console.log(JSON.stringify({ checks, R, errs: errs.slice(0, 3) }, null, 1));

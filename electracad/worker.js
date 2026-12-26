@@ -36,13 +36,24 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS shared (
      key TEXT PRIMARY KEY, ver TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, size INTEGER DEFAULT 0, r2_key TEXT NOT NULL)`,
 ];
+/* あとから足した列 (ALTER は「既にある」と失敗するので 1 本ずつ流して失敗は無視する)
+   releases.version … 出図したときの図面の版 (versions.id)。他のブラウザが「そのときの図面」を開くのに使う
+   releases.extra   … 履歴の表示に要る細目 (設計者・機器数・配線数・図番・ページ名) の JSON */
+const SCHEMA_ADD = [
+  "ALTER TABLE releases ADD COLUMN version TEXT DEFAULT ''",
+  "ALTER TABLE releases ADD COLUMN extra TEXT DEFAULT '{}'",
+];
 let schemaReady = null;
 function ensureSchema(env) {
-  if (!schemaReady) schemaReady = env.DB.batch([...SCHEMA, ...JOB_SCHEMA].map(s => env.DB.prepare(s))).catch(e => { schemaReady = null; throw e; });
+  if (!schemaReady) schemaReady = env.DB.batch([...SCHEMA, ...JOB_SCHEMA].map(s => env.DB.prepare(s)))
+    .then(() => Promise.all(SCHEMA_ADD.map(s => env.DB.prepare(s).run().catch(() => null))))   // 既にある列なら失敗するだけ
+    .catch(e => { schemaReady = null; throw e; });
   return schemaReady;
 }
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** 出図の記録の行 → JSON (files と extra は文字列で持っている) */
+const relRow = r => { let extra = {}; try { extra = JSON.parse(r.extra || "{}") || {}; } catch (e) { /* 壊れていれば空 */ } return { ...r, files: JSON.parse(r.files || "[]"), version: r.version || "", extra }; };
 const NAME_RE = /^[^/\\\u0000-\u001f]{1,160}$/;
 const json = (data, status = 200, extra = {}) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra } });
@@ -232,16 +243,18 @@ async function api(req, env, url, email) {
     }
     if (seg[3] === "releases" && m === "GET") {
       const rs = await env.DB.prepare("SELECT * FROM releases WHERE project_id=? ORDER BY created_at DESC").bind(id).all();
-      return json({ releases: (rs.results || []).map(r => ({ ...r, files: JSON.parse(r.files || "[]") })) });
+      return json({ releases: (rs.results || []).map(relRow) });
     }
     if (seg[3] === "releases" && m === "POST") {
       const body = await req.json().catch(() => null);
       if (!body) return err(400, "body");
       const rid = ID_RE.test(body.id || "") ? body.id : uid();
       const files = Array.isArray(body.files) ? body.files.map(safeName).filter(Boolean) : [];
-      await env.DB.prepare("INSERT INTO releases (id,project_id,project_name,created_at,created_by,rev,seq,note,pages,drc_err,drc_warn,files) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET files=excluded.files, note=excluded.note")
+      const version = ID_RE.test(body.version || "") ? body.version : "";
+      const extra = body.extra && typeof body.extra === "object" ? JSON.stringify(body.extra).slice(0, 4000) : "{}";
+      await env.DB.prepare("INSERT INTO releases (id,project_id,project_name,created_at,created_by,rev,seq,note,pages,drc_err,drc_warn,files,version,extra) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET files=excluded.files, note=excluded.note, version=excluded.version, extra=excluded.extra")
         .bind(rid, id, String(body.project || "").slice(0, 160), at, email, String(body.rev || "0"), +body.seq || 1, String(body.note || "").slice(0, 400),
-          +body.pages || 0, +body.drcErr || 0, +body.drcWarn || 0, JSON.stringify(files)).run();
+          +body.pages || 0, +body.drcErr || 0, +body.drcWarn || 0, JSON.stringify(files), version, extra).run();
       return json({ ok: true, id: rid, created_at: at });
     }
   }
@@ -256,7 +269,7 @@ async function api(req, env, url, email) {
   // 出図物
   if (seg[1] === "releases" && seg.length === 2 && m === "GET") {
     const rs = await env.DB.prepare("SELECT * FROM releases ORDER BY created_at DESC LIMIT 500").all();
-    return json({ releases: (rs.results || []).map(r => ({ ...r, files: JSON.parse(r.files || "[]") })) });
+    return json({ releases: (rs.results || []).map(relRow) });
   }
   if (seg[1] === "releases" && seg.length >= 3) {
     const rid = seg[2];
@@ -274,7 +287,7 @@ async function api(req, env, url, email) {
     if (seg.length === 3 && m === "GET") {
       const r = await env.DB.prepare("SELECT * FROM releases WHERE id=?").bind(rid).first();
       if (!r) return err(404, "出図の記録がありません");
-      return json({ release: { ...r, files: JSON.parse(r.files || "[]") } });
+      return json({ release: relRow(r) });
     }
   }
   // 共有リンク (Access を通さずに読める)

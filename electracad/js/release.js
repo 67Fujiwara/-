@@ -70,8 +70,32 @@ async function relGetSnapshot(id) {
   } catch (e) { /* localStorage を見る */ }
   try {
     const v = localStorage.getItem(REL_LS_PREFIX + id);
-    return v ? JSON.parse(v) : null;
-  } catch (e) { return null; }
+    if (v) return JSON.parse(v);
+  } catch (e) { /* クラウドを見る */ }
+  return relGetSnapshotCloud(id);
+}
+/** このブラウザに本体が無い履歴 (クラウドから降ろした記録) は、出図したときの版をクラウドから取って手元にも置く */
+async function relGetSnapshotCloud(id) {
+  const e = relList().find(x => x.id === id);
+  if (!e || !e.cloudId || typeof Cloud === "undefined" || !Cloud.ok || typeof cloudJSON !== "function") return null;
+  try {
+    const j = e.cloudVersion ? await cloudJSON(`/api/versions/${encodeURIComponent(e.cloudVersion)}`) : await cloudJSON(`/api/projects/${encodeURIComponent(e.cloudId)}`);
+    if (!j || !j.project || !Array.isArray(j.project.pages)) return null;
+    j.project.cloudId = e.cloudId;
+    relPutSnapshot(id, j.project);          // 次からは手元 (待たない)
+    return j.project;
+  } catch (err) { return null; }
+}
+/* クラウドから降ろした履歴を「削除」したら、その記録の id を覚えて次の起動で足し直さない */
+const REL_HIDDEN_KEY = "electracad.relHidden";
+function relHidden() {
+  try { return JSON.parse(localStorage.getItem(REL_HIDDEN_KEY) || "[]"); } catch (e) { return []; }
+}
+function relHide(cloudRelease) {
+  if (!cloudRelease) return;
+  const list = relHidden().filter(x => x !== cloudRelease);
+  list.unshift(cloudRelease);
+  try { localStorage.setItem(REL_HIDDEN_KEY, JSON.stringify(list.slice(0, 500))); } catch (e) { /* 無視 */ }
 }
 async function relDelSnapshot(id) {
   try {
@@ -242,7 +266,8 @@ UI.runRelease = async (opt) => {
   // クラウドが使えれば出図物を R2 へも置く (閲覧専用リンクの元。失敗しても出図は続ける)
   let cloudRel = null;
   if (typeof cloudOnRelease === "function" && typeof Cloud !== "undefined" && Cloud.ok) {
-    try { cloudRel = await cloudOnRelease(out, { id, rev: opt.rev || "0", seq: opt.seq || 1, note: opt.note || "", pages: pages.length, drcErr: opt.errs, drcWarn: opt.warns }); }
+    try { cloudRel = await cloudOnRelease(out, { id, rev: opt.rev || "0", seq: opt.seq || 1, note: opt.note || "", pages: pages.length, drcErr: opt.errs, drcWarn: opt.warns,
+      by: opt.by || "", devices: opt.devs, wires: opt.wires, dwgNos: pages.map(p => pageDwgNo(p)), pageNames: pages.map(p => p.name) }); }
     catch (e) { UI.setMsg("クラウドへの出図物の保存に失敗しました: " + (e && e.message ? e.message : e)); }
   }
   const where = await saveReleaseFiles(out, folder, opt.pack || (FS_DIR_API ? "dir" : "zip"));
@@ -257,7 +282,7 @@ UI.runRelease = async (opt) => {
     dwgNos: pages.map(p => pageDwgNo(p)),
     pageNames: pages.map(p => p.name),
     files, folder: where.name || "",
-    cloudId: App.project.cloudId || "", cloudRelease: cloudRel ? cloudRel.id : "",
+    cloudId: App.project.cloudId || "", cloudRelease: cloudRel ? cloudRel.id : "", cloudVersion: cloudRel ? cloudRel.version || "" : "",
   };
   const list = relList();
   list.unshift(entry);
@@ -380,7 +405,8 @@ UI.openReleaseHistory = () => {
     rows.querySelectorAll(".rl-json").forEach(b => b.addEventListener("click", () => withSnap(b.dataset.id, (p, r) => relActJson(p, r))));
     rows.querySelectorAll(".rl-del").forEach(b => b.addEventListener("click", async () => {
       const r = list.find(x => x.id === b.dataset.id);
-      if (!confirm(`${r.stamp} の記録を削除しますか？ (出力済みのファイルは消えません)`)) return;
+      if (!confirm(`${r.stamp} の記録を削除しますか？ (出力済みのファイルは消えません${r.cloudRelease ? "。クラウドの記録も残り、他の人の一覧には出たままです" : ""})`)) return;
+      relHide(r.cloudRelease);              // クラウドにある記録なら、次の起動で足し直さない
       relSaveList(relList().filter(x => x.id !== b.dataset.id));
       await relDelSnapshot(b.dataset.id);
       UI.updateReleaseBadge();

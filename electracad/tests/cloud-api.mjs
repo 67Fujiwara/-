@@ -86,8 +86,17 @@ try {
   const f = await fetch(base + "/api/releases/rel1/files/" + encodeURIComponent("案件A_rev2_p1.pdf"), { headers: AUTH });
   await J("/api/releases/rel1/files/hidden.txt", { method: "PUT", body: "secret" });   // R2 にはあるが、出図の記録に無いファイル
   const fb = new Uint8Array(await f.arrayBuffer());
+  // 版 id と細目つきの記録 (他のブラウザが「そのときの図面」を開き、一覧に細目を出すため)。版 id は英数字以外は捨てる
+  const ver1 = s1.b.version;
+  const rel2 = await post("/api/projects/pjtest1/releases", { id: "rel2", project: "案件A 改", rev: "3", seq: 1, note: "版つき", pages: 2, files: ["x.pdf"], version: ver1, extra: { by: "山田", devices: 3, wires: 4, dwgNos: ["E-1"], pageNames: ["表紙"] } });
+  const rel3 = await post("/api/projects/pjtest1/releases", { id: "rel3", project: "x", rev: "1", files: [], version: "../bad id", extra: "not-an-object" });
+  const gotR2 = (await J("/api/releases/rel2")).b.release, gotR3 = (await J("/api/releases/rel3")).b.release;
+  const allRel = (await J("/api/releases")).b.releases;
   R.release = { up1: up1.s, up2: up2.s, rel: rel.s, n: rl.length, files: rl[0] && rl[0].files.join("|"), bytes: fb.length === pdf.length && fb[0] === 0x25 && fb[11] === 3,
-    type: f.headers.get("content-type"), all: (await J("/api/releases")).b.releases.length >= 1, one: (await J("/api/releases/rel1")).b.release.rev };
+    type: f.headers.get("content-type"), all: allRel.length >= 1, one: (await J("/api/releases/rel1")).b.release.rev,
+    rel2: rel2.s, rel3: rel3.s, ver2: gotR2.version === ver1 && !!ver1, extra2: JSON.stringify(gotR2.extra), ver3: gotR3.version, extra3: JSON.stringify(gotR3.extra), oldVer: (await J("/api/releases/rel1")).b.release.version,
+    listHasExtra: (allRel.find(x => x.id === "rel2") || {}).extra && allRel.find(x => x.id === "rel2").extra.by, inProject: (await J("/api/projects/pjtest1/releases")).b.releases.find(x => x.id === "rel2").version === ver1,
+    verOpens: (await J(`/api/versions/${ver1}`)).b.project && (await J(`/api/versions/${ver1}`)).b.project.name === "案件A" };   // s1 のときの名前 (そのあと proj.name は「案件A 改」に変えている)
   // ── share ──
   const shP = (await post("/api/shares", { kind: "progress", ref: "pjtest1", days: 30 })).b;
   const shR = (await post("/api/shares", { kind: "release", ref: "rel1" })).b;
@@ -219,7 +228,9 @@ const checks = {
   versions: R.versions.n === 2 && R.versions.note === "初回" && R.versions.oldName === "案件A",
   deleted: R.deleted.listed === false && R.deleted.get === 404 && R.deleted.revived === true,
   release: R.release.up1 === 200 && R.release.up2 === 200 && R.release.rel === 200 && R.release.n === 1 && R.release.files === "案件A_rev2_p1.pdf|bom.csv" &&
-    R.release.bytes && /pdf/.test(R.release.type) && R.release.all && R.release.one === "2",
+    R.release.bytes && /pdf/.test(R.release.type) && R.release.all && R.release.one === "2" &&
+    R.release.rel2 === 200 && R.release.rel3 === 200 && R.release.ver2 && R.release.extra2 === '{"by":"山田","devices":3,"wires":4,"dwgNos":["E-1"],"pageNames":["表紙"]}' &&
+    R.release.ver3 === "" && R.release.extra3 === "{}" && R.release.oldVer === "" && R.release.listHasExtra === "山田" && R.release.inProject && R.release.verOpens,
   share: R.share.url && R.share.tokenLen === 48 && R.share.pj && R.share.md && R.share.mdAccept && R.share.html && R.share.file && R.share.rbad === 404 &&
     R.share.rhidden === 404 && R.share.expired === 410 && R.share.badExp === 400 && R.share.bad === 404 && R.share.listed && R.share.revoked === 404,
   bom: R.bom.s === 200 && R.bom.n === true && R.bom.by === "tester@example.com" && R.bom.missing === 404,
