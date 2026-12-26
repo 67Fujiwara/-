@@ -1363,6 +1363,7 @@ const MENUS = {
     { label: "名前を付けて保存…", key: "Ctrl+Shift+S", fn: () => UI.saveAs() },
     { label: "エクスポート (JSON)", key: "", fn: () => { syncProjectSymbols(); downloadFile(App.project.name + ".ecad.json", JSON.stringify(App.project, null, 1)); } },
     { label: "エクスポート (SVG・現在ページ)", key: "", fn: () => downloadFile(App.project.name + "_p" + curPage().no + ".svg", exportSheetSVG(), "image/svg+xml") },
+    { label: "ブラウザのデータを引っ越す (書き出し / 読み込み)…", key: "", fn: () => UI.migrateData() },
     { sep: true },
     { label: "図枠・表題欄の設定…", key: "", fn: () => UI.sheetSetup() },
     { label: "線番・電線仕様の文字…", key: "", fn: () => UI.wireTextSetup() },
@@ -3662,6 +3663,7 @@ async function boot() {
 /** 初回起動用のデモプロジェクト (AI生成のサンプル) */
 function demoProject() {
   App.project = newProject("サンプル — コンベア制御盤");
+  App.project.demo = true;           // 何も保存が無いときの見本 (引っ越しの読み込みでは「中身なし」と同じ扱い)
   try {
     // 空の初期ページは aiGenerate が自動除去する
     aiGenerate({

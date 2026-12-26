@@ -7,7 +7,7 @@
 /* アプリの版数。ヘッダーのアプリ名の横に V209・V210 … と出す (小数点なし)。
    開発開始からの通算の配布回数 (= 配布リポジトリのコミット数) に合わせて
    いて、機能追加・修正を配布するたびに 1 つ上げること */
-const APP_VERSION = 264;
+const APP_VERSION = 265;
 
 const GRID = 5;              // スナップグリッド 5mm
 /* 微調整の刻み。端子の張り出しが 5mm の倍数でない記号 (M12 コネクタなど) を
@@ -5496,6 +5496,7 @@ const LS_TRY_MAX = 4.5e6;   // localStorage の実用上限 (約 5MB) — 超え
    150ms 超かかるので、操作のたびではなく 800ms のまとめ書きにする
    (取りこぼし防止に、ページを閉じるときは flushAutosave で即書きする) */
 function _writeAutosave() {
+  if (App._migrating) return;    // 引っ越しの読み込み中〜読み直しまで。読み込んだ図面を今の図面で潰さない
   const text = serializeProject();
   if (text.length < LS_TRY_MAX) {
     try {
