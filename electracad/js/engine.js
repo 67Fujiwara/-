@@ -7,7 +7,7 @@
 /* アプリの版数。ヘッダーのアプリ名の横に V209・V210 … と出す (小数点なし)。
    開発開始からの通算の配布回数 (= 配布リポジトリのコミット数) に合わせて
    いて、機能追加・修正を配布するたびに 1 つ上げること */
-const APP_VERSION = 263;
+const APP_VERSION = 264;
 
 const GRID = 5;              // スナップグリッド 5mm
 /* 微調整の刻み。端子の張り出しが 5mm の倍数でない記号 (M12 コネクタなど) を
@@ -5897,10 +5897,15 @@ function panelValidate(data) {
     return `format が違います (「${PANEL_FORMAT}」のみ受け付け。読んだ値: ${JSON.stringify(data.format)})`;
   if (data.version !== 1)
     return `version が違います (1 のみ受け付け。読んだ値: ${JSON.stringify(data.version)})`;
+  /* 4 枚 (設計完了の全部) か、Panel Studio の「ElectraCAD に送る」が出す軽量版
+     (cabinet_full / plate_full の 2 枚)。どちらも PANEL_SHEET_IDS の順 */
   const sh = data.sheets;
-  if (!Array.isArray(sh) || sh.length !== 4 ||
-      PANEL_SHEET_IDS.some((id, i) => !sh[i] || sh[i].id !== id))
-    return `sheets は ${PANEL_SHEET_IDS.join(" / ")} の順の 4 枚が必要です`;
+  const ids = Array.isArray(sh) ? sh.map(x => x && x.id) : [];
+  const inOrder = ids.length > 0 && ids.every((id, i) => PANEL_SHEET_IDS.includes(id) &&
+    (i === 0 || PANEL_SHEET_IDS.indexOf(id) > PANEL_SHEET_IDS.indexOf(ids[i - 1])));
+  const okSet = ids.length === 4 || (ids.length === 2 && ids[0] === "cabinet_full" && ids[1] === "plate_full");
+  if (!inOrder || !okSet)
+    return `sheets は ${PANEL_SHEET_IDS.join(" / ")} の順の 4 枚 (または cabinet_full / plate_full の 2 枚) が必要です`;
   for (const s2 of sh) {
     if (!s2.extent || !(s2.extent.w > 0) || !(s2.extent.h > 0)) return `シート ${s2.id} の extent がありません`;
   }
@@ -5958,8 +5963,10 @@ function panelInsertPages(data) {
   // 置き換え: 同じキャビネット (ID) の既存 panel ページだけを除く —
   // 別の盤のページは残す (1 つの図面に複数の盤を並べられる)
   const before = pages.length;
+  // 案件番号は、片方が空なら同じ盤とみなす (「ElectraCAD に送る」は案件番号を
+  // 入れる前に押されることが多い。設計完了で番号が付いても同じ盤を置き換えたい)
   App.project.pages = pages.filter(p2 => !(p2.kind === "panel" && p2.panel &&
-    p2.panel.jobNo === jobNo && panelCabIdOf(p2.panel) === cabId &&
+    (!p2.panel.jobNo || !jobNo || p2.panel.jobNo === jobNo) && panelCabIdOf(p2.panel) === cabId &&
     PANEL_SHEET_IDS.includes(p2.panel.sheetId)));
   const replaced = before - App.project.pages.length;
   // 別の盤が居るときは、ページ名に ID を付けてタブで見分けられるようにする

@@ -127,6 +127,8 @@ try {
     `INSERT INTO ps_progress (project_id,updated_at,updated_by,json,md) VALUES ('ps1','2026-01-02T00:00:00Z','ps@example.com','${psProg.replace(/'/g, "''")}','*盤設計 進捗*')`,
     `INSERT INTO ps_boms (project_id,updated_at,updated_by,json) VALUES ('ps1','2026-01-02T00:00:00Z','ps@example.com','${psBom.replace(/'/g, "''")}')`,
     `INSERT INTO ps_releases (id,project_id,project_name,created_at,created_by,job_no,files) VALUES ('psrel1','ps1','制御盤A','2026-01-03T00:00:00Z','ps@example.com','J-1','["制御盤A_electracad.json","制御盤A.pdf"]')`,
+    `INSERT INTO ps_sheets (project_id,updated_at,updated_by,json) VALUES ('ps1','2026-01-04T00:00:00Z','ps@example.com','${JSON.stringify({ format: "panel-studio/electracad-sheets", version: 1, lite: true, job: { jobNo: "" }, panel: { model: "BOX-600" },
+      sheets: [{ id: "cabinet_full", extent: { w: 600, h: 800 }, entities: [] }, { id: "plate_full", extent: { w: 540, h: 740 }, entities: [] }] }).replace(/'/g, "''")}')`,
   ].join("; ");
   const d1 = spawnSync(wr, ["d1", "execute", "db_d1", "--local", "--persist-to", state, "--command", seed], { cwd: root, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" }, encoding: "utf8" });
   const sheet = { format: "panel-studio/electracad-sheets", version: 1, job: { jobNo: "J-1" }, panel: { id: "BOX-600", model: "BOX-600", outer: { w: 600, h: 400, d: 250 } },
@@ -145,6 +147,8 @@ try {
   const prel = (await J("/api/peer/projects/ps1/releases")).b.releases;
   const pfile = await J("/api/peer/releases/psrel1/files/" + encodeURIComponent("制御盤A_electracad.json"));
   const pbom = (await J("/api/peer/projects/ps1/bom")).b;
+  const psheets = await J("/api/peer/projects/ps1/sheets");       // 「ElectraCAD に送る」で置かれた軽量版を 1 回で読む
+  const psheetsNone = await J("/api/peer/projects/psnone/sheets");
   const shJ = (await post("/api/shares", { kind: "job", ref: j1.b.id, days: 30 })).b;
   const sj = await J(`/share/${shJ.token}`);
   const sjm = await fetch(`${base}/share/${shJ.token}?format=md`); const sjmText = await sjm.text();
@@ -168,6 +172,8 @@ try {
     csv: bomCsv.status === 200 && /text\/csv/.test(bomCsv.headers.get("content-type") || "") && /型式,品名/.test(await bomCsv.text()),
     prel: prel && prel.length === 1 && prel[0].files.includes("制御盤A_electracad.json"), pfile: pfile.s === 200 && pfile.b.format === "panel-studio/electracad-sheets" && pfile.b.sheets.length === 4,
     pfileHidden: (await J("/api/peer/releases/psrel1/files/" + encodeURIComponent("制御盤A.dxf"))).s === 404, pbom: pbom.app === "panel-studio" && pbom.bom.length === 5,
+    psheets: psheets.s === 200 && psheets.b.app === "panel-studio" && psheets.b.updated_at === "2026-01-04T00:00:00Z" && psheets.b.sheets.lite === true && psheets.b.sheets.sheets.length === 2 && psheets.b.sheets.sheets[1].id === "plate_full",
+    psheetsNone: psheetsNone.s === 404 && /ElectraCAD に送る/.test(psheetsNone.b.error || ""),
     share: sj.s === 200 && sj.b.kind === "job" && sj.b.panel.percent === 50 && sj.b.bom.summary.matched === 2 && /案件 進捗/.test(sj.b.md),
     shareMd: sjm.status === 200 && /markdown/.test(sjm.headers.get("content-type") || "") && /\*案件 進捗\* — 案件A \(J-1\)/.test(sjmText) && /盤に未配置: BW32AAG-3P010×1/.test(sjmText) && /回路図に無い 1/.test(sjmText) && /次にやること/.test(sjmText),
     shareCsv: sjc.status === 200 && /^\ufeff?型式,/.test(sjcText) && /"SC-N1","電磁接触器","富士電機",2,"個",3200,6400,2,2,"一致","-KM1 -KM2"/.test(sjcText.replace(/"(\d+)"/g, "$1")) && /派生部品 \(盤\)/.test(sjcText),

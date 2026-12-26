@@ -301,8 +301,8 @@ async function share(req, env, url) {
    ・案件ビュー = 両方の進捗 + 回路図と盤配置の部品表の突き合わせ (Duet と購買が読む)
    を持つ。同じコードを両 Worker に置く (SELF だけ違う)。 */
 const APPS = {
-  "electracad":   { label: "電気設計 (ElectraCAD)",   projects: "projects",    progress: "progress",    boms: "boms",    releases: "releases",    r2: "" },
-  "panel-studio": { label: "盤設計 (Panel Studio)",   projects: "ps_projects", progress: "ps_progress", boms: "ps_boms", releases: "ps_releases", r2: "panel-studio/" },
+  "electracad":   { label: "電気設計 (ElectraCAD)",   projects: "projects",    progress: "progress",    boms: "boms",    releases: "releases",    r2: "",              sheets: null },
+  "panel-studio": { label: "盤設計 (Panel Studio)",   projects: "ps_projects", progress: "ps_progress", boms: "ps_boms", releases: "ps_releases", r2: "panel-studio/", sheets: "ps_sheets" },
 };
 const PEER = SELF === "electracad" ? "panel-studio" : "electracad";
 const ME = APPS[SELF], PR = APPS[PEER];
@@ -330,6 +330,7 @@ const JOB_SCHEMA = [
      company TEXT DEFAULT '', job_no TEXT DEFAULT '', owner TEXT DEFAULT '', completed_at TEXT DEFAULT '', note TEXT DEFAULT '',
      items INTEGER DEFAULT 0, files TEXT DEFAULT '[]')`,
   `CREATE TABLE IF NOT EXISTS ps_boms (project_id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, json TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ps_sheets (project_id TEXT PRIMARY KEY, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, json TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS jobs (
      id TEXT PRIMARY KEY, name TEXT DEFAULT '', job_no TEXT DEFAULT '', ecad_id TEXT DEFAULT '', ps_id TEXT DEFAULT '',
      created_at TEXT NOT NULL, created_by TEXT NOT NULL, updated_at TEXT NOT NULL)`,
@@ -473,6 +474,13 @@ async function jobApi(req, env, url, email, seg) {
         const row = await env.DB.prepare(`SELECT updated_at, json FROM ${PR.progress} WHERE project_id=?`).bind(seg[3]).first();
         if (!row) return err(404, "相手側の進捗がありません");
         return json({ app: PEER, updated_at: row.updated_at, progress: JSON.parse(row.json) });
+      }
+      /* 盤図 (Panel Studio が「ElectraCAD に送る」で置いた軽量 JSON)。設計完了の出図物を探し回らずに 1 回で読める */
+      if (seg[4] === "sheets") {
+        if (!PR.sheets) return err(404, "相手側に盤図はありません");
+        const row = await env.DB.prepare(`SELECT updated_at, updated_by, json FROM ${PR.sheets} WHERE project_id=?`).bind(seg[3]).first();
+        if (!row) return err(404, "Panel Studio 側にまだ盤図がありません (Panel Studio で「ElectraCAD に送る」を押すと上がります)");
+        return json({ app: PEER, updated_at: row.updated_at, updated_by: row.updated_by, sheets: JSON.parse(row.json) });
       }
     }
     if (seg[2] === "releases" && seg[4] === "files" && seg[5] && ID_RE.test(seg[3]) && m === "GET") {

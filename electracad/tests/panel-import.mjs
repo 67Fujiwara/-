@@ -75,6 +75,12 @@ const R = await p.evaluate(async () => {
   catch (e) { out.reject.fmt = /format/.test(e.message); }
   try { panelInsertPages(JSON.parse(JSON.stringify({ ...FIX, version: 2 }))); out.reject.ver = "accepted"; }
   catch (e) { out.reject.ver = /version/.test(e.message); }
+  // 枚数・順番: 2 枚 (cabinet_full/plate_full) は軽量版として通る。それ以外の組や順番違いは断る
+  const two = sheets => JSON.parse(JSON.stringify({ ...FIX, sheets: FIX.sheets.filter(sh => sheets.includes(sh.id)).sort((a, b) => sheets.indexOf(a.id) - sheets.indexOf(b.id)) }));
+  try { panelInsertPages(two(["cabinet_full", "cabinet_holes"])); out.reject.pair = "accepted"; } catch (e) { out.reject.pair = /2 枚/.test(e.message); }
+  try { panelInsertPages(two(["cabinet_full", "cabinet_holes", "plate_full"])); out.reject.three = "accepted"; } catch (e) { out.reject.three = /2 枚/.test(e.message); }
+  try { panelInsertPages(two(["plate_full", "cabinet_full"])); out.reject.order = "accepted"; } catch (e) { out.reject.order = /順/.test(e.message); }
+  try { panelInsertPages(two(["cabinet_full", "plate_full", "cabinet_holes", "plate_holes"])); out.reject.order4 = "accepted"; } catch (e) { out.reject.order4 = /順/.test(e.message); }
   out.reject.untouched = App.project.pages.length === order0.length;
 
   // ── 差し込み ──
@@ -142,6 +148,17 @@ const R = await p.evaluate(async () => {
   UI.renumberPages();
   out.reimport = { replaced: r2.replaced, still4: App.project.pages.filter(q => q.kind === "panel").length === 4,
     total: App.project.pages.length === n0 };
+  // 軽量版 (2 枚・案件番号なし) を同じ型式で取り込む → 案件番号が片方空なら同じ盤として 4 ページを置き換え、2 ページになる
+  const liteFix = { ...two(["cabinet_full", "plate_full"]), lite: true, job: { ...FIX.job, jobNo: "" } };
+  liteFix.sheets.forEach(sh => { sh.entities = [{ t: "line", layer: "outline", x1: 0, y1: 0, x2: sh.extent.w, y2: sh.extent.h }]; });
+  let r3 = { added: 0, replaced: 0 };
+  try { r3 = panelInsertPages(liteFix); } catch (e) { out.liteError = e.message; }
+  const litePages = App.project.pages.filter(q => q.kind === "panel");
+  out.lite = { added: r3.added, replaced: r3.replaced, pages: litePages.length, ids: litePages.map(q => q.panel.sheetId).join(","),
+    total: App.project.pages.length === n0 - 2, drawn: litePages.every(q => (App.project.panelData[q.panel.dataKey] || {}).entities.length === 1) };
+  // もう一度 4 枚 (案件番号つき) を入れると、案件番号の無い軽量版 2 ページが置き換わって 4 ページに戻る
+  const r4 = panelInsertPages(JSON.parse(JSON.stringify(FIX)));
+  out.lite.back = r4.replaced === 2 && App.project.pages.filter(q => q.kind === "panel").length === 4 && App.project.pages.length === n0;
 
   // ── 軽量化: panelData は分離され、commit で再直列化されない ──
   serializeProject();                           // 直列化を温める
@@ -219,7 +236,7 @@ Object.assign(TE, await p.evaluate(() => {
 
 const checks = {
   noPageErrors: errs.length === 0,
-  reject: R.reject.fmt === true && R.reject.ver === true && R.reject.untouched === true,
+  reject: R.reject.fmt === true && R.reject.ver === true && R.reject.pair === true && R.reject.three === true && R.reject.order === true && R.reject.order4 === true && R.reject.untouched === true,
   textOff: R.textOff.noText === true && R.textOff.noDash === true && R.textOff.dxf === true,
   insert: R.insert.added === 4 && R.insert.afterSpec === true && R.insert.four === true &&
     R.insert.titles === "筐体 全体図|筐体 穴あけ図|中板 全体図|中板 穴あけ図" &&
@@ -228,6 +245,7 @@ const checks = {
   draw: Object.entries(R.draw).every(([, v]) => v === true),
   bounds: R.insert.badCoords === 1,
   reimport: R.reimport.replaced === 4 && R.reimport.still4 === true && R.reimport.total === true,
+  lite: R.lite.added === 2 && R.lite.replaced === 4 && R.lite.pages === 2 && R.lite.ids === "cabinet_full,plate_full" && R.lite.total === true && R.lite.drawn === true && R.lite.back === true,
   zip: R.zip.found === true && R.zip.parses === true,
   light: R.light.big === 0 && R.light.split === true && R.light.undoAlive === true,
   textEdit: TE.inputShown === true && TE.made === true && TE.drawn === true && TE.dxf === true &&

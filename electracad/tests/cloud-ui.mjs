@@ -36,6 +36,10 @@ const R = await p.evaluate(async () => {
   const store = { projects: {}, releases: {}, files: {}, shares: [], jobs: [] };
   const psSheet = { format: "panel-studio/electracad-sheets", version: 1, job: { jobNo: "J-9" }, panel: { id: "BOX-9", model: "BOX-9", outer: { w: 600, h: 400, d: 250 } },
     sheets: ["cabinet_full", "cabinet_holes", "plate_full", "plate_holes"].map(id => ({ id, title: id, extent: { w: 600, h: 400 }, entities: [{ t: "line", x1: 0, y1: 0, x2: 600, y2: 0 }] })) };
+  // Panel Studio の「ElectraCAD に送る」が置く軽量版 (2 枚・案件番号なし)。store.sheets が null のうちは 404 → 設計完了の出図物へ落ちる
+  const psLite = { format: "panel-studio/electracad-sheets", version: 1, lite: true, job: { jobNo: "" }, panel: { id: "BOX-9", model: "BOX-9", outer: { w: 600, h: 400, d: 250 } },
+    sheets: ["cabinet_full", "plate_full"].map(id => ({ id, title: id + " lite", extent: { w: 600, h: 400 }, entities: [{ t: "line", x1: 0, y1: 0, x2: 600, y2: 400 }] })) };
+  store.sheets = null;
   const jobView = j => ({ kind: "job", id: j.id, name: j.name, job_no: j.job_no, percent: 45, done: 6, total: 14, bomOk: false,
     electracad: { app: "electracad", name: "クラウド案件", percent: 30, done: 2, total: 7, myTasks: ["型式を入れる"], updated_at: "2026-01-01T00:00:00Z" },
     panel: { app: "panel-studio", name: "制御盤X", percent: 50, done: 3, total: 6, myTasks: [], updated_at: "2026-01-02T00:00:00Z" },
@@ -63,6 +67,7 @@ const R = await p.evaluate(async () => {
     if ((mm = /^\/api\/releases\/([^/]+)\/files\/(.+)$/.exec(u)) && m === "PUT") { store.files[mm[1] + "/" + decodeURIComponent(mm[2])] = opt.body; return ok({ ok: true }); }
     if ((mm = /^\/api\/projects\/([^/]+)\/releases$/.exec(u)) && m === "POST") { const body = JSON.parse(opt.body); store.releases[body.id] = body; return ok({ ok: true, id: body.id }); }
     if (u === "/api/peer/projects" && m === "GET") return ok({ app: "panel-studio", projects: [{ id: "ps9", name: "制御盤X", model: "BOX-9", status: "draft", updated_by: "ps@example.com", updated_at: "2026-01-02T00:00:00Z" }] });
+    if (u === "/api/peer/projects/ps9/sheets") return store.sheets ? ok({ app: "panel-studio", updated_at: "2026-01-05T00:00:00Z", updated_by: "ps@example.com", sheets: store.sheets }) : ok({ error: "Panel Studio 側にまだ盤図がありません (Panel Studio で「ElectraCAD に送る」を押すと上がります)" }, 404);
     if (u === "/api/peer/projects/ps9/releases") return ok({ app: "panel-studio", releases: [{ id: "psrelNew", files: ["制御盤X.pdf"] }, { id: "psrelOld", files: ["制御盤X.pdf", "制御盤X_electracad.json"] }] });
     if (u === "/api/peer/releases/psrelOld/files/" + encodeURIComponent("制御盤X_electracad.json")) return ok(psSheet);
     if ((mm = /^\/api\/jobs\?project=([^&]+)$/.exec(u)) && m === "GET") return ok({ jobs: store.jobs.filter(j => j.ecad_id === decodeURIComponent(mm[1])) });
@@ -188,7 +193,18 @@ const R = await p.evaluate(async () => {
   document.querySelector("#jbPull").click(); await wait(400);
   const panelPages = App.project.pages.filter(p2 => p2.kind === "panel");
   out.job.pulled = { added: App.project.pages.length - pagesBefore, panels: panelPages.length, jobNo: panelPages[0] && panelPages[0].panel.jobNo, cab: panelPages[0] && panelPages[0].panel.cabId,
-    fetched: calls.some(c => /\/api\/peer\/releases\/psrelOld\/files\//.test(c.u)), closed: !document.querySelector("#jbBom"), onPanel: curPage().kind === "panel" };
+    fetched: calls.some(c => /\/api\/peer\/releases\/psrelOld\/files\//.test(c.u)), triedSheets: calls.some(c => c.u === "/api/peer/projects/ps9/sheets"),
+    closed: !document.querySelector("#jbBom"), onPanel: curPage().kind === "panel" };
+  // Panel Studio が「ElectraCAD に送る」を押したあと: 軽量版 (2 枚) を 1 回で読み、同じ盤 (案件番号は空でも型式が同じ) の 4 ページを置き換える。出図物は見に行かない
+  store.sheets = psLite;
+  const callsBefore = calls.length, pagesBefore2 = App.project.pages.length;
+  await UI.openJob(); await wait(100);
+  document.querySelector("#jbPull").click(); await wait(400);
+  const litePages = App.project.pages.filter(p2 => p2.kind === "panel");
+  const liteCalls = calls.slice(callsBefore).filter(c => /\/api\/peer\//.test(c.u)).map(c => c.u);
+  out.job.lite = { pages: litePages.length, delta: App.project.pages.length - pagesBefore2, ids: litePages.map(p2 => p2.panel.sheetId).join(","),
+    names: litePages.map(p2 => p2.name).join(","), calls: liteCalls.join(" "), onlySheets: liteCalls.length === 1 && liteCalls[0] === "/api/peer/projects/ps9/sheets",
+    closed: !document.querySelector("#jbBom") };
   // 案件のリンクを発行 (保存してから kind=job)、Duet の指示文にその URL が入る
   await UI.openJob(); await wait(100);
   const putsBeforeJob = calls.filter(c => c.m === "PUT").length, sharesBefore = store.shares.length;
@@ -225,7 +241,8 @@ const checks = {
   share: R.share.btn && /\/share\/t{48}$/.test(R.share.url) && R.share.req && R.share.savedFirst && R.share.prefilled && R.share.duetHasUrl && R.share.enabledWithoutId && R.share.emptyWithoutId && R.share.newId && R.share.newRef,
   bom: R.bom.isArr && R.bom.k9 && R.bom.noDash && R.bom.fromBuild,
   job: R.job.unlinked && R.job.peer && R.job.peerText && R.job.linked && R.job.view && R.job.pulled.added === 4 && R.job.pulled.panels === 4 && R.job.pulled.jobNo === "J-9" && R.job.pulled.cab === "BOX-9" &&
-    R.job.pulled.fetched && R.job.pulled.closed && R.job.pulled.onPanel && R.job.share.kind === "job" && R.job.share.ref === "jobA" && R.job.share.n === 1 && R.job.share.savedFirst &&
+    R.job.pulled.fetched && R.job.pulled.triedSheets && R.job.pulled.closed && R.job.pulled.onPanel &&
+    R.job.lite.pages === 2 && R.job.lite.delta === -2 && R.job.lite.ids === "cabinet_full,plate_full" && R.job.lite.names === "cabinet_full lite,plate_full lite" && R.job.lite.onlySheets && R.job.lite.closed && R.job.share.kind === "job" && R.job.share.ref === "jobA" && R.job.share.n === 1 && R.job.share.savedFirst &&
     /\/share\/t{48}$/.test(R.job.share.url) && R.job.share.copied && R.job.duet && R.job.remembered && R.job.unlinkedAgain,
   menu: R.menu === true,
 };

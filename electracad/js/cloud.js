@@ -128,12 +128,24 @@ async function cloudJobLink(psId, name) {
     body: JSON.stringify({ ecad_id: App.project.cloudId, ps_id: psId, name: name || App.project.name, job_no: projectMeta().dwgNo || "" }) });
 }
 const cloudJobView = id => cloudJSON(`/api/jobs/${encodeURIComponent(id)}`);
-/** Panel Studio の最新の設計完了から、ElectraCAD 用 JSON (盤図 4 枚) を取って図面に差し込む */
+/** Panel Studio の盤図を取って図面に差し込む。
+    まず「ElectraCAD に送る」で置かれた軽量 JSON (1 リクエスト・2 枚) を読み、
+    無ければ最新の設計完了の出図物から `*_electracad.json` (4 枚) を探す */
 async function cloudPullPanelSheets(psId) {
-  const rels = (await cloudJSON(`/api/peer/projects/${encodeURIComponent(psId)}/releases`)).releases || [];
-  const hit = rels.map(r => ({ r, f: (r.files || []).find(f => /_electracad\.json$/i.test(f)) })).find(x => x.f);
-  if (!hit) throw new Error("Panel Studio 側にまだ設計完了の出図物がありません (Panel Studio で「設計完了」すると盤図が上がります)");
-  const data = await cloudJSON(`/api/peer/releases/${encodeURIComponent(hit.r.id)}/files/${encodeURIComponent(hit.f)}`);
+  let data = null, from = "";
+  try {
+    const r = await cloudJSON(`/api/peer/projects/${encodeURIComponent(psId)}/sheets`);
+    data = r.sheets; from = `Panel Studio から送られた盤図 ${r.updated_at ? new Date(r.updated_at).toLocaleString() : ""}`.trim();
+  } catch (e) {
+    if (!/^404/.test(e.message) && !/まだ盤図がありません|盤図はありません/.test(e.message)) throw e;
+  }
+  if (!data) {
+    const rels = (await cloudJSON(`/api/peer/projects/${encodeURIComponent(psId)}/releases`)).releases || [];
+    const hit = rels.map(r => ({ r, f: (r.files || []).find(f => /_electracad\.json$/i.test(f)) })).find(x => x.f);
+    if (!hit) throw new Error("Panel Studio 側にまだ盤図がありません (Panel Studio で「ElectraCAD に送る」を押すか、「設計完了」すると盤図が上がります)");
+    data = await cloudJSON(`/api/peer/releases/${encodeURIComponent(hit.r.id)}/files/${encodeURIComponent(hit.f)}`);
+    from = `設計完了の出図物 ${hit.f}`;
+  }
   commit();
   const res = panelInsertPages(data);
   UI.renumberPages();
@@ -141,7 +153,7 @@ async function cloudPullPanelSheets(psId) {
   if (first >= 0) { App.pageIdx = first; applySheet(curPage()); }
   UI.refresh(true);
   saveLocal();
-  return { ...res, release: hit.r, file: hit.f };
+  return { ...res, file: from };
 }
 /** 案件の閲覧専用リンクを Duet に読ませる指示文 (電気・盤・部品表をまとめて) */
 function cloudJobDuetPrompt(url) {
@@ -249,7 +261,7 @@ UI.openJob = async () => {
     <div class="prop-row"><label>案件名</label><input id="jbName" value="${escAttr(App.project.name)}" style="width:100%"/></div>`}
   </div>`);
   const foot = h(`<div style="display:flex;gap:8px;width:100%;flex-wrap:wrap">
-    ${job ? `<button class="btn-solid" id="jbPull" ${view.panel ? "" : "disabled"}>盤図を取り込む (Panel Studio の最新の設計完了)</button>
+    ${job ? `<button class="btn-solid" id="jbPull" ${view.panel ? "" : "disabled"}>盤図を取り込む (Panel Studio から送られた最新の盤図)</button>
       <button class="btn-solid" id="jbDuet">Duet の指示文をコピー (案件)</button>
       <button class="btn-solid" id="jbUnlink">紐づけを解除</button>` : `<button class="btn-solid primary" id="jbLink" ${peers.length ? "" : "disabled"}>紐づける</button>`}
     <span style="flex:1"></span>
